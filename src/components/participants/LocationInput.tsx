@@ -128,7 +128,8 @@ export function LocationInput({
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
           disabled={disabled || isGettingLocation}
-          className="input pl-10 pr-12"
+          className="input pr-12"
+          style={{ paddingLeft: '2.5rem' }}
         />
         <button
           type="button"
