@@ -218,7 +218,11 @@ export default function SessionPage() {
       const data = await res.json();
       setCurrentParticipantId(data.id);
       localStorage.setItem(`session_${sessionId}_participant`, data.id);
-      setParticipants(prev => [...prev, data]);
+      // Only add if not already present (Pusher event may have already added it)
+      setParticipants(prev => {
+        if (prev.find(p => p.id === data.id)) return prev;
+        return [...prev, data];
+      });
       setShowJoinModal(false);
     } catch (err) {
       setError('Failed to join session');
