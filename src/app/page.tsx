@@ -58,6 +58,10 @@ export default function HomePage() {
                 Create a Session
                 <ArrowRight className="w-5 h-5" />
               </Link>
+              <Link href="/quick" className="btn-secondary text-lg px-8 py-4">
+                Quick Mode
+                <Sparkles className="w-5 h-5" />
+              </Link>
             </motion.div>
           </div>
         </div>

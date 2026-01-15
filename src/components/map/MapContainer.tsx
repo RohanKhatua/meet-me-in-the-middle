@@ -238,7 +238,7 @@ export function MapContainer({
   const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
 
   return (
-    <div className="relative w-full h-full min-h-[400px] rounded-xl overflow-hidden">
+    <div className="relative w-full h-full min-h-[300px] rounded-xl">
       <Script
         src={`https://maps.googleapis.com/maps/api/js?key=${apiKey}&libraries=places`}
         strategy="afterInteractive"
@@ -258,8 +258,8 @@ export function MapContainer({
       
       {/* Legend */}
       {participants.length > 0 && isLoaded && (
-        <div className="absolute bottom-4 left-4 glass-card p-3 max-w-[200px]">
-          <p className="text-xs font-semibold text-gray-400 mb-2">Participants</p>
+        <div className="absolute top-4 left-4 z-10 glass-card p-3 max-w-[180px] max-h-[150px] overflow-y-auto">
+          <p className="text-xs font-semibold text-gray-400 mb-2">Locations</p>
           <div className="space-y-1">
             {participants.map((p, i) => (
               <div key={p.id} className="flex items-center gap-2">
