@@ -160,7 +160,9 @@ export function PlaceCard({
               </button>
             )}
             <a href={mapsUrl} target="_blank" rel="noopener noreferrer" className="btn btn-quiet btn-sm">
-              Open in Google Maps
+              {/* Short on phones so both actions fit on one line */}
+              <span className="hidden sm:inline">Open in Google Maps</span>
+              <span className="sm:hidden">Google Maps</span>
             </a>
           </div>
         </div>
