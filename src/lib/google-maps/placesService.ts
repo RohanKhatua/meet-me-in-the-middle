@@ -21,7 +21,7 @@ export const PLACE_TYPES = {
   library: { label: 'Libraries', icon: '📚' },
   gym: { label: 'Gyms', icon: '💪' },
   spa: { label: 'Spas', icon: '💆' },
-  amusement_park: { label: 'Amusement Parks', icon: '🎢' },
+  amusement_park: { label: 'Amusement parks', icon: '🎢' },
   zoo: { label: 'Zoos', icon: '🦁' },
   aquarium: { label: 'Aquariums', icon: '🐠' },
 } as const;
@@ -63,36 +63,79 @@ export interface PlaceDetails extends PlaceResult {
   googleMapsUrl?: string;
 }
 
+// Raw shapes of the legacy Places web service responses we read from.
+interface GooglePhoto {
+  photo_reference: string;
+  html_attributions?: string[];
+}
+
+interface GooglePlace {
+  place_id: string;
+  name: string;
+  vicinity?: string;
+  formatted_address?: string;
+  geometry: { location: LatLng };
+  rating?: number;
+  user_ratings_total?: number;
+  price_level?: number;
+  types?: string[];
+  opening_hours?: { open_now?: boolean; weekday_text?: string[] };
+  photos?: GooglePhoto[];
+  formatted_phone_number?: string;
+  website?: string;
+  url?: string;
+  reviews?: Array<{
+    author_name: string;
+    profile_photo_url?: string;
+    rating: number;
+    text: string;
+    relative_time_description: string;
+  }>;
+}
+
+/** Max radius accepted by Nearby Search. */
+export const MAX_SEARCH_RADIUS = 50000;
+
+/** Nearby Search accepts one type per request, so at most this many are queried. */
+const MAX_TYPES_PER_SEARCH = 3;
+
 /**
- * Search for places near a location using Google Places API
+ * Photos are served through /api/photo so the server API key never reaches
+ * the browser.
  */
-export async function searchNearbyPlaces(
+function toPhoto(photo: GooglePhoto, maxWidth: number): PlacePhoto {
+  const params = new URLSearchParams({ ref: photo.photo_reference, w: String(maxWidth) });
+  return {
+    url: `/api/photo?${params}`,
+    attributions: photo.html_attributions || [],
+  };
+}
+
+async function searchNearbyByType(
   center: LatLng,
   radius: number,
-  types: PlaceType[],
+  type: PlaceType,
   apiKey: string
 ): Promise<PlaceResult[]> {
-  const typesParam = types.join('|');
-  
-  // Using Places API Nearby Search
   const url = new URL('https://maps.googleapis.com/maps/api/place/nearbysearch/json');
   url.searchParams.set('location', `${center.lat},${center.lng}`);
   url.searchParams.set('radius', String(radius));
-  url.searchParams.set('type', typesParam);
+  url.searchParams.set('type', type);
   url.searchParams.set('key', apiKey);
-  
+
   const response = await fetch(url.toString());
-  const data = await response.json();
-  
+  const data: { status: string; error_message?: string; results?: GooglePlace[] } =
+    await response.json();
+
   if (data.status !== 'OK' && data.status !== 'ZERO_RESULTS') {
     console.error('Places API error:', data.status, data.error_message);
     throw new Error(`Places API error: ${data.status}`);
   }
-  
-  const results: PlaceResult[] = (data.results || []).map((place: any) => ({
+
+  return (data.results || []).map((place) => ({
     placeId: place.place_id,
     name: place.name,
-    address: place.vicinity || place.formatted_address,
+    address: place.vicinity || place.formatted_address || '',
     location: {
       lat: place.geometry.location.lat,
       lng: place.geometry.location.lng,
@@ -102,16 +145,49 @@ export async function searchNearbyPlaces(
     priceLevel: place.price_level,
     types: place.types || [],
     isOpen: place.opening_hours?.open_now,
-    photos: place.photos?.slice(0, 3).map((photo: any) => ({
-      url: `https://maps.googleapis.com/maps/api/place/photo?maxwidth=400&photo_reference=${photo.photo_reference}&key=${apiKey}`,
-      attributions: photo.html_attributions || [],
-    })),
+    photos: place.photos?.slice(0, 3).map((photo) => toPhoto(photo, 400)),
   }));
-  
+}
+
+/**
+ * Search for places near a location using Google Places API.
+ *
+ * Nearby Search only honours a single `type`, so each requested type is
+ * queried separately (in parallel) and the results are merged and de-duplicated.
+ */
+export async function searchNearbyPlaces(
+  center: LatLng,
+  radius: number,
+  types: PlaceType[],
+  apiKey: string
+): Promise<PlaceResult[]> {
+  const clampedRadius = Math.min(Math.max(Math.round(radius), 1), MAX_SEARCH_RADIUS);
+  const uniqueTypes = [...new Set(types)].slice(0, MAX_TYPES_PER_SEARCH);
+
+  const resultsByType = await Promise.all(
+    uniqueTypes.map((type) => searchNearbyByType(center, clampedRadius, type, apiKey))
+  );
+
+  const seen = new Set<string>();
+  const results: PlaceResult[] = [];
+  for (const place of resultsByType.flat()) {
+    if (!seen.has(place.placeId)) {
+      seen.add(place.placeId);
+      results.push(place);
+    }
+  }
+
   // Sort by rating (descending)
   results.sort((a, b) => (b.rating || 0) - (a.rating || 0));
-  
+
   return results;
+}
+
+/**
+ * Narrow untrusted input to the supported place types.
+ */
+export function isPlaceType(value: unknown): value is PlaceType {
+  return typeof value === 'string' && Object.hasOwn(PLACE_TYPES, value);
 }
 
 /**
@@ -142,7 +218,7 @@ export async function getPlaceDetails(
   url.searchParams.set('key', apiKey);
   
   const response = await fetch(url.toString());
-  const data = await response.json();
+  const data: { status: string; result: GooglePlace } = await response.json();
   
   if (data.status !== 'OK') {
     throw new Error(`Place Details API error: ${data.status}`);
@@ -153,7 +229,7 @@ export async function getPlaceDetails(
   return {
     placeId: place.place_id,
     name: place.name,
-    address: place.formatted_address,
+    address: place.formatted_address || '',
     location: {
       lat: place.geometry.location.lat,
       lng: place.geometry.location.lng,
@@ -167,11 +243,8 @@ export async function getPlaceDetails(
     website: place.website,
     openingHours: place.opening_hours?.weekday_text,
     googleMapsUrl: place.url,
-    photos: place.photos?.slice(0, 5).map((photo: any) => ({
-      url: `https://maps.googleapis.com/maps/api/place/photo?maxwidth=800&photo_reference=${photo.photo_reference}&key=${apiKey}`,
-      attributions: photo.html_attributions || [],
-    })),
-    reviews: place.reviews?.slice(0, 5).map((review: any) => ({
+    photos: place.photos?.slice(0, 5).map((photo) => toPhoto(photo, 800)),
+    reviews: place.reviews?.slice(0, 5).map((review) => ({
       authorName: review.author_name,
       authorPhoto: review.profile_photo_url,
       rating: review.rating,

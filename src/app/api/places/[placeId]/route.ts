@@ -5,13 +5,17 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { getPlaceDetails } from '@/lib/google-maps';
+import { getPlaceDetails, getServerMapsKey } from '@/lib/google-maps';
+import { rateLimit } from '@/lib/rateLimit';
 
 interface RouteParams {
   params: Promise<{ placeId: string }>;
 }
 
 export async function GET(request: NextRequest, { params }: RouteParams) {
+  const limited = await rateLimit(request, 'details');
+  if (limited) return limited;
+
   try {
     const { placeId } = await params;
 
@@ -22,7 +26,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       );
     }
 
-    const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY!;
+    const apiKey = getServerMapsKey();
     const details = await getPlaceDetails(placeId, apiKey);
 
     return NextResponse.json(details);

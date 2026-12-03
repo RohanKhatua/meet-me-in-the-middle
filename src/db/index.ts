@@ -1,26 +1,15 @@
-import { drizzle } from 'drizzle-orm/postgres-js';
-import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/d1';
+import { getCloudflareContext } from '@opennextjs/cloudflare';
 import * as schema from './schema';
 
-let connection: ReturnType<typeof postgres> | null = null;
-let database: ReturnType<typeof drizzle<typeof schema>> | null = null;
+export type Database = ReturnType<typeof drizzle<typeof schema>>;
 
-function getConnection() {
-  if (!connection) {
-    const connectionString = process.env.DATABASE_URL;
-    if (!connectionString) {
-      throw new Error('DATABASE_URL environment variable is not set');
-    }
-    connection = postgres(connectionString, { prepare: false });
-  }
-  return connection;
+/**
+ * Drizzle client bound to the Cloudflare D1 database (binding `DB` in
+ * wrangler.jsonc). Works in production and in `next dev`, where
+ * initOpenNextCloudflareForDev() provides a local D1 instance.
+ */
+export function getDb(): Database {
+  const { env } = getCloudflareContext();
+  return drizzle(env.DB, { schema });
 }
-
-export const db = new Proxy({} as ReturnType<typeof drizzle<typeof schema>>, {
-  get(target, prop) {
-    if (!database) {
-      database = drizzle(getConnection(), { schema });
-    }
-    return (database as any)[prop];
-  },
-});

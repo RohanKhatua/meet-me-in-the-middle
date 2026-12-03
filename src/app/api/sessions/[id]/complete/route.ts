@@ -1,25 +1,30 @@
 /**
  * Session Complete API Route
- * 
+ *
  * POST - Complete the session with a selected place
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/db';
+import { getDb } from '@/db';
 import { sessions } from '@/db/schema';
-import { eq } from 'drizzle-orm';
-import { broadcastSessionCompleted } from '@/lib/pusher/server';
-import { getPlaceDetails } from '@/lib/google-maps';
+import { and, eq } from 'drizzle-orm';
+import { broadcastToSession } from '@/lib/pusher/server';
+import { getPlaceDetails, getServerMapsKey } from '@/lib/google-maps';
+import { rateLimit } from '@/lib/rateLimit';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
 }
 
 export async function POST(request: NextRequest, { params }: RouteParams) {
+  const limited = await rateLimit(request, 'details');
+  if (limited) return limited;
+
   try {
+    const db = getDb();
     const { id: sessionId } = await params;
-    const body = await request.json();
-    const { placeId } = body;
+    const body = (await request.json()) as Record<string, unknown> | null;
+    const placeId = typeof body?.placeId === 'string' ? body.placeId : null;
 
     if (!placeId) {
       return NextResponse.json(
@@ -28,7 +33,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       );
     }
 
-    // Get session
     const session = await db.query.sessions.findFirst({
       where: eq(sessions.id, sessionId),
     });
@@ -47,20 +51,26 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       );
     }
 
-    // Get full place details
-    const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY!;
-    const placeDetails = await getPlaceDetails(placeId, apiKey);
+    const placeDetails = await getPlaceDetails(placeId, getServerMapsKey());
 
-    // Update session status
-    await db.update(sessions)
+    // Only the first finalize wins if two participants click at once.
+    const updated = await db
+      .update(sessions)
       .set({
         status: 'completed',
         selectedPlace: JSON.stringify(placeDetails),
       })
-      .where(eq(sessions.id, sessionId));
+      .where(and(eq(sessions.id, sessionId), eq(sessions.status, 'active')))
+      .returning({ id: sessions.id });
 
-    // Broadcast to all participants
-    await broadcastSessionCompleted(sessionId, placeDetails);
+    if (updated.length === 0) {
+      return NextResponse.json(
+        { error: 'Session is no longer active' },
+        { status: 409 }
+      );
+    }
+
+    await broadcastToSession(sessionId, 'session-completed', { selectedPlace: placeDetails });
 
     return NextResponse.json({
       success: true,

@@ -6,6 +6,16 @@
 
 import type { LatLng } from '../algorithm/centralPoint';
 
+interface GeocodeResponse {
+  status: string;
+  results?: Array<{
+    formatted_address: string;
+    geometry: { location: LatLng };
+    place_id: string;
+    types?: string[];
+  }>;
+}
+
 export interface GeocodingResult {
   formattedAddress: string;
   location: LatLng;
@@ -25,7 +35,7 @@ export async function geocodeAddress(
   url.searchParams.set('key', apiKey);
   
   const response = await fetch(url.toString());
-  const data = await response.json();
+  const data = (await response.json()) as GeocodeResponse;
   
   if (data.status !== 'OK' || !data.results?.length) {
     return null;
@@ -56,7 +66,7 @@ export async function reverseGeocode(
   url.searchParams.set('key', apiKey);
   
   const response = await fetch(url.toString());
-  const data = await response.json();
+  const data = (await response.json()) as GeocodeResponse;
   
   if (data.status !== 'OK' || !data.results?.length) {
     return null;

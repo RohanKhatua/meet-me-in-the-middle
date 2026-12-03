@@ -1,28 +1,33 @@
 /**
  * Places Search API Route
- * 
+ *
  * GET - Search for places near the session's computed center
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/db';
+import { getDb } from '@/db';
 import { sessions, participants } from '@/db/schema';
 import { eq } from 'drizzle-orm';
-import { findOptimalMeetingPoint } from '@/lib/algorithm';
-import { searchNearbyPlaces, getTravelTimes, type PlaceType } from '@/lib/google-maps';
+import { getServerMapsKey, MAX_SEARCH_RADIUS } from '@/lib/google-maps';
+import { findMeetingPlaces } from '@/lib/meetingSearch';
+import { rateLimit } from '@/lib/rateLimit';
+import { parsePlaceTypes } from '@/lib/validation';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
 }
 
 export async function GET(request: NextRequest, { params }: RouteParams) {
+  const limited = await rateLimit(request, 'search');
+  if (limited) return limited;
+
   try {
+    const db = getDb();
     const { id: sessionId } = await params;
     const { searchParams } = new URL(request.url);
     const typesParam = searchParams.get('types');
     const radiusParam = searchParams.get('radius');
 
-    // Get session
     const session = await db.query.sessions.findFirst({
       where: eq(sessions.id, sessionId),
     });
@@ -34,7 +39,6 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       );
     }
 
-    // Get participants
     const sessionParticipants = await db.query.participants.findMany({
       where: eq(participants.sessionId, sessionId),
     });
@@ -46,77 +50,32 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       );
     }
 
-    // Determine place types
-    const placeTypes: PlaceType[] = typesParam 
-      ? typesParam.split(',') as PlaceType[]
-      : session.placeTypes 
-        ? JSON.parse(session.placeTypes) 
-        : ['restaurant'];
+    // Query param overrides the session's saved types; default to restaurants.
+    let placeTypes = typesParam
+      ? parsePlaceTypes(typesParam.split(','))
+      : parsePlaceTypes(session.placeTypes ? JSON.parse(session.placeTypes) : []);
+    if (placeTypes.length === 0) placeTypes = ['restaurant'];
 
-    // Calculate optimal meeting point
-    const locations = sessionParticipants.map(p => ({
-      lat: p.latitude,
-      lng: p.longitude,
-    }));
+    const radius = radiusParam ? Number.parseInt(radiusParam, 10) : NaN;
 
-    const meetingPoint = findOptimalMeetingPoint(locations);
-    
-    // Allow custom radius override
-    const searchRadius = radiusParam 
-      ? parseInt(radiusParam, 10) 
-      : meetingPoint.searchRadius;
-
-    // Search for places
-    const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY!;
-    const places = await searchNearbyPlaces(
-      meetingPoint.center,
-      searchRadius,
+    const result = await findMeetingPlaces(
+      sessionParticipants.map(p => ({
+        id: p.id,
+        name: p.name,
+        location: { lat: p.latitude, lng: p.longitude },
+      })),
       placeTypes,
-      apiKey
-    );
-
-    // Get travel times for each place from each participant
-    const placesWithTravelTimes = await Promise.all(
-      places.slice(0, 10).map(async (place) => {
-        const origins = sessionParticipants.map(p => ({
-          id: p.id,
-          location: { lat: p.latitude, lng: p.longitude },
-        }));
-
-        try {
-          const travelTimes = await getTravelTimes(
-            origins,
-            place.location,
-            'driving',
-            apiKey
-          );
-
-          return {
-            ...place,
-            travelTimes: travelTimes.map(tt => ({
-              participantId: tt.participantId,
-              participantName: sessionParticipants.find(p => p.id === tt.participantId)?.name,
-              distance: tt.distance,
-              duration: tt.duration,
-              distanceText: tt.distanceText,
-              durationText: tt.durationText,
-            })),
-          };
-        } catch (error) {
-          console.error('Error getting travel times for place:', place.name, error);
-          return {
-            ...place,
-            travelTimes: [],
-          };
-        }
-      })
+      getServerMapsKey(),
+      Number.isFinite(radius) && radius > 0
+        ? { radius: Math.min(radius, MAX_SEARCH_RADIUS) }
+        : {}
     );
 
     return NextResponse.json({
-      center: meetingPoint.center,
-      searchRadius,
-      fairnessScore: meetingPoint.fairnessScore,
-      places: placesWithTravelTimes,
+      center: result.center,
+      searchRadius: result.searchRadius,
+      fairnessScore: result.fairnessScore,
+      places: result.places,
       participantCount: sessionParticipants.length,
     });
   } catch (error) {

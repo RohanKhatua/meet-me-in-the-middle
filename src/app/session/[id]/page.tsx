@@ -7,24 +7,19 @@
  * see suggested places, and select a final meeting spot.
  */
 
-import { useState, useEffect, useCallback } from 'react';
-import { useParams, useRouter } from 'next/navigation';
-import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  Share2, 
-  Copy, 
-  Check, 
-  Loader2, 
-  MapPin, 
-  AlertCircle,
-  RefreshCw,
-  X 
-} from 'lucide-react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useParams } from 'next/navigation';
+import Link from 'next/link';
+import { Loader2, X } from 'lucide-react';
 import { MapContainer } from '@/components/map';
-import { PlaceCard, PlaceTypeSelector } from '@/components/places';
+import { PlaceCard } from '@/components/places';
 import { ParticipantList, LocationInput } from '@/components/participants';
+import { Dialog } from '@/components/ui/Dialog';
+import { CopyLinkField } from '@/components/ui/CopyLinkField';
+import { routeColor } from '@/lib/routeColors';
 import { useSessionChannel } from '@/lib/pusher/client';
-import type { PlaceType } from '@/lib/google-maps';
+import type { SessionParticipantPayload } from '@/lib/pusher/server';
+import type { PlaceDetails, PlaceType } from '@/lib/google-maps';
 import type { LatLng } from '@/lib/algorithm';
 
 interface Participant {
@@ -32,7 +27,7 @@ interface Participant {
   name: string;
   latitude: number;
   longitude: number;
-  address?: string;
+  address?: string | null;
 }
 
 interface PlaceWithTravel {
@@ -60,12 +55,11 @@ interface SessionData {
   name: string;
   status: string;
   placeTypes: PlaceType[];
-  selectedPlace?: any;
+  selectedPlace?: PlaceDetails | null;
 }
 
 export default function SessionPage() {
   const params = useParams();
-  const router = useRouter();
   const sessionId = params.id as string;
 
   // Session state
@@ -81,10 +75,10 @@ export default function SessionPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [isJoining, setIsJoining] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
+  const [searchFailed, setSearchFailed] = useState(false);
   const [isCompleting, setIsCompleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showJoinModal, setShowJoinModal] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [showCompletedModal, setShowCompletedModal] = useState(false);
 
   // Join form state
@@ -93,7 +87,7 @@ export default function SessionPage() {
   const [joinCoords, setJoinCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   // Real-time event handlers
-  const handleParticipantJoined = useCallback((participant: any) => {
+  const handleParticipantJoined = useCallback((participant: SessionParticipantPayload) => {
     setParticipants(prev => {
       if (prev.find(p => p.id === participant.id)) return prev;
       return [...prev, participant];
@@ -104,13 +98,7 @@ export default function SessionPage() {
     setParticipants(prev => prev.filter(p => p.id !== participantId));
   }, []);
 
-  const handlePlacesUpdated = useCallback((data: any) => {
-    setPlaces(data.places || []);
-    setCenter(data.center);
-    setSearchRadius(data.searchRadius);
-  }, []);
-
-  const handleSessionCompleted = useCallback((selectedPlace: any) => {
+  const handleSessionCompleted = useCallback((selectedPlace: PlaceDetails) => {
     setSession(prev => prev ? { ...prev, status: 'completed', selectedPlace } : null);
     setShowCompletedModal(true);
   }, []);
@@ -119,7 +107,6 @@ export default function SessionPage() {
   useSessionChannel(sessionId, {
     onParticipantJoined: handleParticipantJoined,
     onParticipantLeft: handleParticipantLeft,
-    onPlacesUpdated: handlePlacesUpdated,
     onSessionCompleted: handleSessionCompleted,
   });
 
@@ -131,15 +118,15 @@ export default function SessionPage() {
         const sessionRes = await fetch(`/api/sessions?id=${sessionId}`);
         if (!sessionRes.ok) {
           if (sessionRes.status === 404) {
-            setError('Session not found');
+            setError('This session doesn’t exist');
           } else if (sessionRes.status === 410) {
             setError('This session has expired');
           } else {
-            setError('Failed to load session');
+            setError('This session didn’t load');
           }
           return;
         }
-        const sessionData = await sessionRes.json();
+        const sessionData = (await sessionRes.json()) as SessionData;
         setSession(sessionData);
 
         if (sessionData.selectedPlace) {
@@ -148,20 +135,25 @@ export default function SessionPage() {
 
         // Get participants
         const participantsRes = await fetch(`/api/sessions/${sessionId}/participants`);
+        let loadedParticipants: Participant[] = [];
         if (participantsRes.ok) {
-          const participantsData = await participantsRes.json();
-          setParticipants(participantsData.participants || []);
+          const participantsData = (await participantsRes.json()) as { participants?: Participant[] };
+          loadedParticipants = participantsData.participants || [];
+          setParticipants(loadedParticipants);
         }
 
-        // Check if current user is already a participant (from localStorage)
-        const storedParticipantId = localStorage.getItem(`session_${sessionId}_participant`);
-        if (storedParticipantId) {
+        // Check if current user is already a participant (from localStorage).
+        // Ignore a stale ID left behind after leaving or removal.
+        const storageKey = `session_${sessionId}_participant`;
+        const storedParticipantId = localStorage.getItem(storageKey);
+        if (storedParticipantId && loadedParticipants.some(p => p.id === storedParticipantId)) {
           setCurrentParticipantId(storedParticipantId);
         } else {
-          setShowJoinModal(true);
+          if (storedParticipantId) localStorage.removeItem(storageKey);
+          if (sessionData.status === 'active') setShowJoinModal(true);
         }
-      } catch (err) {
-        setError('Failed to load session');
+      } catch {
+        setError('This session didn’t load');
       } finally {
         setIsLoading(false);
       }
@@ -170,31 +162,46 @@ export default function SessionPage() {
     loadSession();
   }, [sessionId]);
 
-  // Search for places when participants >= 2
+  // Search for places whenever the participant count changes (>= 2)
+  const placeTypesKey = session?.placeTypes.join(',');
+  const participantCount = participants.length;
   useEffect(() => {
+    if (participantCount < 2 || placeTypesKey === undefined) return;
+
+    // Drop responses from superseded searches when people join/leave quickly.
+    const controller = new AbortController();
+
     async function searchPlaces() {
-      if (participants.length < 2 || !session) return;
-      
       setIsSearching(true);
       try {
         const res = await fetch(
-          `/api/sessions/${sessionId}/places?types=${session.placeTypes.join(',')}`
+          `/api/sessions/${sessionId}/places?types=${encodeURIComponent(placeTypesKey ?? '')}`,
+          { signal: controller.signal }
         );
+        setSearchFailed(!res.ok);
         if (res.ok) {
-          const data = await res.json();
+          const data = (await res.json()) as {
+            places?: PlaceWithTravel[];
+            center: LatLng;
+            searchRadius: number;
+          };
           setPlaces(data.places || []);
           setCenter(data.center);
           setSearchRadius(data.searchRadius);
         }
       } catch (err) {
-        console.error('Failed to search places:', err);
+        if (!controller.signal.aborted) {
+          console.error('Failed to search places:', err);
+          setSearchFailed(true);
+        }
       } finally {
-        setIsSearching(false);
+        if (!controller.signal.aborted) setIsSearching(false);
       }
     }
 
     searchPlaces();
-  }, [participants.length, sessionId, session?.placeTypes]);
+    return () => controller.abort();
+  }, [participantCount, sessionId, placeTypesKey]);
 
   // Join session handler
   const handleJoinSession = async () => {
@@ -213,9 +220,12 @@ export default function SessionPage() {
         }),
       });
 
-      if (!res.ok) throw new Error('Failed to join');
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(data?.error || 'You weren’t added to the session. Try again.');
+      }
 
-      const data = await res.json();
+      const data = (await res.json()) as Participant;
       setCurrentParticipantId(data.id);
       localStorage.setItem(`session_${sessionId}_participant`, data.id);
       // Only add if not already present (Pusher event may have already added it)
@@ -224,8 +234,9 @@ export default function SessionPage() {
         return [...prev, data];
       });
       setShowJoinModal(false);
+      setError(null);
     } catch (err) {
-      setError('Failed to join session');
+      setError(err instanceof Error ? err.message : 'You weren’t added to the session. Try again.');
     } finally {
       setIsJoining(false);
     }
@@ -261,325 +272,290 @@ export default function SessionPage() {
         body: JSON.stringify({ placeId: selectedPlaceId }),
       });
 
-      if (!res.ok) throw new Error('Failed to complete');
+      if (!res.ok) throw new Error('Failed to confirm');
 
-      const data = await res.json();
+      const data = (await res.json()) as { selectedPlace: PlaceDetails };
       setSession(prev => prev ? { ...prev, status: 'completed', selectedPlace: data.selectedPlace } : null);
       setShowCompletedModal(true);
-    } catch (err) {
-      setError('Failed to complete session');
+    } catch {
+      setError('The place wasn’t confirmed. Try again.');
     } finally {
       setIsCompleting(false);
     }
   };
 
-  // Copy share link
-  const handleCopyLink = async () => {
-    const url = `${window.location.origin}/session/${sessionId}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      // Fallback
-      const input = document.createElement('input');
-      input.value = url;
-      document.body.appendChild(input);
-      input.select();
-      document.execCommand('copy');
-      document.body.removeChild(input);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
-  };
+  const colors = useMemo(
+    () => Object.fromEntries(participants.map((p, i) => [p.id, routeColor(i)])),
+    [participants]
+  );
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <Loader2 className="w-8 h-8 animate-spin text-indigo-500" />
-      </div>
+      <p className="mx-auto max-w-6xl px-4 pt-16 text-ink-soft sm:px-6" role="status">
+        Loading session…
+      </p>
     );
   }
 
   if (error && !session) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-center">
-          <AlertCircle className="w-16 h-16 text-red-400 mx-auto mb-4" />
-          <h1 className="text-2xl font-bold mb-2">Oops!</h1>
-          <p className="text-gray-400 mb-6">{error}</p>
-          <button
-            onClick={() => router.push('/')}
-            className="btn-primary"
-          >
-            Go Home
-          </button>
-        </div>
+      <div className="mx-auto max-w-xl px-4 pt-16 pb-20 sm:px-6">
+        <h1 className="heading">{error}</h1>
+        <p className="mt-3 text-ink-soft">
+          Sessions last 24 hours. Check the link with whoever sent it, or start a new one.
+        </p>
+        <Link href="/session/new" className="btn mt-6">
+          Start a session
+        </Link>
       </div>
     );
   }
 
+  const shareUrl = typeof window === 'undefined' ? '' : `${window.location.origin}/session/${sessionId}`;
+  const isActive = session?.status === 'active';
+  const hasJoined = currentParticipantId !== null;
   const selectedPlace = places.find(p => p.placeId === selectedPlaceId);
+  const decidedPlace = session?.selectedPlace ?? null;
+  const maxDuration = Math.max(
+    0,
+    ...places.flatMap(p => (p.travelTimes ?? []).map(t => t.duration))
+  );
 
   return (
-    <div className="min-h-screen pb-20 lg:pb-0">
-      {/* Header */}
-      <div className="sticky top-16 z-40 glass-card border-x-0 rounded-none px-4 py-3">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
-          <div className="min-w-0">
-            <h1 className="font-bold truncate">{session?.name}</h1>
-            <p className="text-xs text-gray-400">
-              {participants.length} participant{participants.length !== 1 ? 's' : ''}
-            </p>
-          </div>
-          <button
-            onClick={handleCopyLink}
-            className="btn-secondary py-2 px-3 flex-shrink-0"
-          >
-            {copied ? (
-              <Check className="w-4 h-4 text-green-400" />
-            ) : (
-              <Share2 className="w-4 h-4" />
-            )}
-            <span className="hidden sm:inline ml-2">Share</span>
+    <div className="mx-auto max-w-6xl px-4 pt-8 pb-20 sm:px-6 sm:pt-10">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="heading break-words">{session?.name}</h1>
+          <p className="mt-1 text-ink-soft">
+            {decidedPlace
+              ? `Decided: ${decidedPlace.name}`
+              : 'Suggestions update as people join or leave.'}
+          </p>
+        </div>
+        {isActive && !hasJoined && (
+          <button type="button" onClick={() => setShowJoinModal(true)} className="btn">
+            Join this session
+          </button>
+        )}
+      </div>
+
+      {error && !showJoinModal && (
+        <div role="alert" className="notice-error mt-6 flex items-start justify-between gap-3">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} aria-label="Dismiss message" className="-m-1 rounded p-1 hover:bg-white/60">
+            <X className="h-4 w-4" />
           </button>
         </div>
+      )}
+
+      {decidedPlace && (
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border-[1.5px] border-ink bg-surface p-5">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-ink-soft">You’re meeting at</p>
+            <p className="text-xl font-extrabold tracking-tight">{decidedPlace.name}</p>
+            <p className="truncate text-sm text-ink-soft">{decidedPlace.address}</p>
+          </div>
+          <a
+            href={decidedPlace.googleMapsUrl || `https://www.google.com/maps/place/?q=place_id:${decidedPlace.placeId}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn"
+          >
+            Open in Google Maps
+          </a>
+        </div>
+      )}
+
+      <div className="mt-8 grid items-start gap-8 lg:grid-cols-[minmax(0,6fr)_minmax(0,5fr)] lg:gap-10">
+        {/* Map and people */}
+        <div className="space-y-6 lg:sticky lg:top-20">
+          <div className="h-[340px] overflow-hidden rounded-xl border-[1.5px] border-rule-soft lg:h-[460px]">
+            <MapContainer
+              participants={participants}
+              center={center || undefined}
+              searchRadius={searchRadius}
+              selectedPlace={
+                selectedPlace
+                  ? { placeId: selectedPlace.placeId, name: selectedPlace.name, location: selectedPlace.location }
+                  : decidedPlace
+                    ? { placeId: decidedPlace.placeId, name: decidedPlace.name, location: decidedPlace.location }
+                    : undefined
+              }
+            />
+          </div>
+          <ParticipantList
+            participants={participants}
+            currentParticipantId={currentParticipantId || undefined}
+            onRemove={isActive ? handleLeaveSession : undefined}
+          />
+        </div>
+
+        {/* Suggestions */}
+        <section aria-labelledby="suggestions-heading">
+          {participants.length < 2 ? (
+            <div className="panel p-5 sm:p-6">
+              <h2 id="suggestions-heading" className="text-xl font-bold">
+                Waiting for one more person
+              </h2>
+              <p className="mt-2 text-ink-soft">
+                Suggestions appear once at least two people have added where they’re
+                starting from. Send them this link.
+              </p>
+              <div className="mt-5">
+                <CopyLinkField url={shareUrl} />
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                <h2 id="suggestions-heading" className="text-xl font-bold">
+                  Suggested places
+                </h2>
+                {!isSearching && places.length > 0 && (
+                  <span className="text-sm text-ink-soft">Shortest average trip first</span>
+                )}
+              </div>
+
+              {isActive && selectedPlace && (
+                <div className="mt-4 rounded-xl border-[1.5px] border-ink bg-surface p-4">
+                  <p className="text-sm text-ink-soft">
+                    Confirming tells everyone in the session where you’re meeting.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleCompleteSession}
+                    disabled={isCompleting}
+                    className="btn mt-3 w-full sm:w-auto"
+                  >
+                    {isCompleting && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {isCompleting ? 'Confirming…' : `Confirm ${selectedPlace.name}`}
+                  </button>
+                </div>
+              )}
+
+              {isSearching ? (
+                <p className="mt-4 flex items-center gap-2 text-ink-soft" role="status">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Checking travel times for everyone…
+                </p>
+              ) : searchFailed ? (
+                <p className="notice-error mt-4" role="alert">
+                  Suggestions didn’t load. Refresh the page to try again.
+                </p>
+              ) : places.length === 0 ? (
+                <p className="mt-4 text-ink-soft">
+                  No places found near the meeting point. The session’s place types may
+                  not exist in this area.
+                </p>
+              ) : (
+                <ol className="mt-4 space-y-3">
+                  {places.map((place, i) => (
+                    <li key={place.placeId}>
+                      <PlaceCard
+                        place={place}
+                        rank={i + 1}
+                        maxDuration={maxDuration}
+                        colors={colors}
+                        isSelected={place.placeId === selectedPlaceId}
+                        onSelect={
+                          isActive
+                            ? () => setSelectedPlaceId(place.placeId === selectedPlaceId ? null : place.placeId)
+                            : undefined
+                        }
+                      />
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </>
+          )}
+        </section>
       </div>
 
-      {/* Main Content */}
-      <div className="max-w-7xl mx-auto px-4 py-6">
-        <div className="grid lg:grid-cols-2 gap-6">
-          {/* Left Column - Map */}
-          <div className="space-y-4">
-            <div className="h-[400px] lg:h-[500px] glass-card overflow-hidden">
-              <MapContainer
-                participants={participants}
-                center={center || undefined}
-                searchRadius={searchRadius}
-                selectedPlace={selectedPlace ? {
-                  placeId: selectedPlace.placeId,
-                  name: selectedPlace.name,
-                  location: selectedPlace.location,
-                } : undefined}
-              />
-            </div>
-
-            {/* Participants List */}
-            <div className="glass-card p-4">
-              <ParticipantList
-                participants={participants}
-                currentParticipantId={currentParticipantId || undefined}
-                onRemove={handleLeaveSession}
-              />
-            </div>
+      <Dialog
+        open={showJoinModal}
+        title={`Join ${session?.name ?? 'this session'}`}
+        description="Add your name and where you’re starting from. Only people with the link can see it."
+        onClose={() => {
+          setShowJoinModal(false);
+          setError(null);
+        }}
+      >
+        <form
+          className="space-y-5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleJoinSession();
+          }}
+        >
+          <div>
+            <label htmlFor="join-name" className="label">
+              Your name
+            </label>
+            <input
+              id="join-name"
+              type="text"
+              value={joinName}
+              onChange={(e) => setJoinName(e.target.value)}
+              placeholder="Asha"
+              maxLength={60}
+              className="field"
+            />
           </div>
 
-          {/* Right Column - Places */}
-          <div className="space-y-4">
-            {participants.length < 2 ? (
-              <div className="glass-card p-8 text-center">
-                <MapPin className="w-16 h-16 mx-auto mb-4 text-gray-600" />
-                <h2 className="text-xl font-semibold mb-2">
-                  Waiting for participants
-                </h2>
-                <p className="text-gray-400 mb-6">
-                  Share this session with at least one more person to find meeting places
-                </p>
-                <button onClick={handleCopyLink} className="btn-primary">
-                  {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                  Copy Link
-                </button>
-              </div>
-            ) : (
-              <>
-                {isSearching ? (
-                  <div className="glass-card p-8 text-center">
-                    <RefreshCw className="w-10 h-10 mx-auto mb-4 text-indigo-400 animate-spin" />
-                    <p className="text-gray-400">Finding the best places for everyone...</p>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <h2 className="font-semibold">
-                        Suggested Places ({places.length})
-                      </h2>
-                      {selectedPlaceId && (
-                        <button
-                          onClick={handleCompleteSession}
-                          disabled={isCompleting}
-                          className="btn-primary py-2 text-sm"
-                        >
-                          {isCompleting ? (
-                            <>
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                              Finalizing...
-                            </>
-                          ) : (
-                            'Finalize Selection'
-                          )}
-                        </button>
-                      )}
-                    </div>
-
-                    {places.length === 0 ? (
-                      <div className="glass-card p-8 text-center">
-                        <p className="text-gray-400">
-                          No places found. Try adjusting the search criteria.
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="space-y-4 max-h-[600px] overflow-y-auto pr-2">
-                        {places.map((place) => (
-                          <PlaceCard
-                            key={place.placeId}
-                            place={place}
-                            isSelected={place.placeId === selectedPlaceId}
-                            onSelect={() => setSelectedPlaceId(
-                              place.placeId === selectedPlaceId ? null : place.placeId
-                            )}
-                            onViewDetails={() => {
-                              window.open(
-                                `https://www.google.com/maps/place/?q=place_id:${place.placeId}`,
-                                '_blank'
-                              );
-                            }}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </>
+          <div>
+            <label htmlFor="join-location" className="label">
+              Where are you starting from?
+            </label>
+            <LocationInput
+              id="join-location"
+              value={joinLocation}
+              onChange={(value) => {
+                setJoinLocation(value);
+                setJoinCoords(null);
+              }}
+              onLocationSelect={(loc) => {
+                setJoinLocation(loc.address);
+                setJoinCoords({ lat: loc.lat, lng: loc.lng });
+              }}
+            />
+            {!joinCoords && joinLocation.trim() && (
+              <p className="mt-1.5 text-sm text-ink-soft">Choose an address from the suggestions.</p>
             )}
           </div>
-        </div>
-      </div>
 
-      {/* Join Modal */}
-      <AnimatePresence>
-        {showJoinModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          {error && (
+            <p role="alert" className="notice-error">
+              {error}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={!joinName.trim() || !joinCoords || isJoining}
+            className="btn w-full"
           >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="glass-card p-6 w-full max-w-md"
-            >
-              <h2 className="text-2xl font-bold mb-2">Join Session</h2>
-              <p className="text-gray-400 mb-6">
-                Enter your name and location to join "{session?.name}"
-              </p>
+            {isJoining && <Loader2 className="h-4 w-4 animate-spin" />}
+            {isJoining ? 'Joining…' : 'Join session'}
+          </button>
+        </form>
+      </Dialog>
 
-              <div className="space-y-4">
-                <div>
-                  <label className="text-sm font-medium text-gray-400 mb-2 block">
-                    Your Name
-                  </label>
-                  <input
-                    type="text"
-                    value={joinName}
-                    onChange={(e) => setJoinName(e.target.value)}
-                    placeholder="Enter your name"
-                    className="input"
-                    autoFocus
-                  />
-                </div>
-
-                <div>
-                  <label className="text-sm font-medium text-gray-400 mb-2 block">
-                    Your Location
-                  </label>
-                  <LocationInput
-                    value={joinLocation}
-                    onChange={setJoinLocation}
-                    onLocationSelect={(loc) => {
-                      setJoinLocation(loc.address);
-                      setJoinCoords({ lat: loc.lat, lng: loc.lng });
-                    }}
-                  />
-                </div>
-
-                <button
-                  onClick={handleJoinSession}
-                  disabled={!joinName.trim() || !joinCoords || isJoining}
-                  className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isJoining ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Joining...
-                    </>
-                  ) : (
-                    'Join Session'
-                  )}
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Session Completed Modal */}
-      <AnimatePresence>
-        {showCompletedModal && session?.selectedPlace && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="glass-card p-6 w-full max-w-md text-center"
-            >
-              <button
-                onClick={() => setShowCompletedModal(false)}
-                className="absolute top-4 right-4 p-2 hover:bg-white/10 rounded-lg"
-              >
-                <X className="w-5 h-5" />
-              </button>
-
-              <div className="w-16 h-16 rounded-full bg-gradient-to-br from-green-500/20 to-emerald-500/20 border border-green-500/30 flex items-center justify-center mx-auto mb-4">
-                <Check className="w-8 h-8 text-green-400" />
-              </div>
-
-              <h2 className="text-2xl font-bold mb-2">It&apos;s Decided!</h2>
-              <p className="text-gray-400 mb-6">
-                Your group is meeting at:
-              </p>
-
-              <div className="glass-card p-4 mb-6">
-                <h3 className="font-bold text-lg">{session.selectedPlace.name}</h3>
-                <p className="text-sm text-gray-400">{session.selectedPlace.address}</p>
-                {session.selectedPlace.rating && (
-                  <div className="flex items-center justify-center gap-1 mt-2 text-yellow-400">
-                    {'★'.repeat(Math.round(session.selectedPlace.rating))}
-                    <span className="text-sm text-gray-400 ml-1">
-                      {session.selectedPlace.rating}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              <a
-                href={session.selectedPlace.googleMapsUrl || `https://www.google.com/maps/place/?q=place_id:${session.selectedPlace.placeId}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn-primary w-full"
-              >
-                Open in Google Maps
-              </a>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <Dialog
+        open={showCompletedModal && !!decidedPlace}
+        title={decidedPlace ? `You’re meeting at ${decidedPlace.name}` : ''}
+        description={decidedPlace?.address}
+        onClose={() => setShowCompletedModal(false)}
+      >
+        <a
+          href={decidedPlace?.googleMapsUrl || `https://www.google.com/maps/place/?q=place_id:${decidedPlace?.placeId}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="btn w-full"
+        >
+          Open in Google Maps
+        </a>
+      </Dialog>
     </div>
   );
 }

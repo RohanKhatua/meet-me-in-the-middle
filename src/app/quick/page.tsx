@@ -1,28 +1,19 @@
 'use client';
 
 /**
- * Quick Mode Page
- * 
- * Allows a single user to enter multiple locations directly
- * and find meeting places without creating a collaborative session.
+ * Quick Search Page
+ *
+ * One person enters everyone's starting points and gets suggestions,
+ * without creating a shared session.
  */
 
-import { useState, useCallback } from 'react';
-import Link from 'next/link';
-import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  ArrowLeft, 
-  Plus, 
-  X, 
-  Search, 
-  Loader2, 
-  MapPin,
-  Users,
-  Sparkles
-} from 'lucide-react';
+import { useState, useCallback, useMemo } from 'react';
+import { Loader2, Plus, X } from 'lucide-react';
 import { MapContainer } from '@/components/map';
 import { PlaceCard, PlaceTypeSelector } from '@/components/places';
 import { LocationInput } from '@/components/participants';
+import { RouteSwatch } from '@/components/ui/RouteSwatch';
+import { routeColor } from '@/lib/routeColors';
 import type { PlaceType } from '@/lib/google-maps';
 import type { LatLng } from '@/lib/algorithm';
 
@@ -52,63 +43,70 @@ interface PlaceWithTravel {
   }>;
 }
 
+const MAX_LOCATIONS = 10;
+
+/** "Andheri West, Mumbai, Maharashtra" -> "Andheri West" */
+const shortName = (address: string, index: number) =>
+  address.split(',')[0].trim() || `Start ${index + 1}`;
+
 export default function QuickModePage() {
-  // Location entries state
   const [locations, setLocations] = useState<LocationEntry[]>([
     { id: '1', address: '', coords: null },
     { id: '2', address: '', coords: null },
   ]);
-  
-  // Place type selection
   const [selectedTypes, setSelectedTypes] = useState<PlaceType[]>(['restaurant']);
-  
-  // Results state
+
   const [places, setPlaces] = useState<PlaceWithTravel[]>([]);
   const [center, setCenter] = useState<LatLng | null>(null);
   const [searchRadius, setSearchRadius] = useState(0);
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
-  
-  // UI state
+
   const [isSearching, setIsSearching] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Add a new location entry
   const addLocation = () => {
-    const newId = String(Date.now());
-    setLocations(prev => [...prev, { id: newId, address: '', coords: null }]);
+    if (locations.length >= MAX_LOCATIONS) return;
+    setLocations(prev => [...prev, { id: String(Date.now()), address: '', coords: null }]);
   };
 
-  // Remove a location entry
   const removeLocation = (id: string) => {
-    if (locations.length <= 2) return; // Keep at least 2
+    if (locations.length <= 2) return;
     setLocations(prev => prev.filter(loc => loc.id !== id));
   };
 
-  // Update location entry
-  const updateLocation = useCallback((id: string, address: string, coords: { lat: number; lng: number } | null) => {
-    setLocations(prev => prev.map(loc => 
-      loc.id === id ? { ...loc, address, coords } : loc
-    ));
-  }, []);
+  const updateLocation = useCallback(
+    (id: string, address: string, coords: { lat: number; lng: number } | null) => {
+      setLocations(prev => prev.map(loc => (loc.id === id ? { ...loc, address, coords } : loc)));
+    },
+    []
+  );
 
-  // Toggle place type selection
-  const togglePlaceType = (type: PlaceType) => {
-    setSelectedTypes(prev => {
-      if (prev.includes(type)) {
-        if (prev.length === 1) return prev; // Keep at least one
-        return prev.filter(t => t !== type);
-      }
-      return [...prev, type];
-    });
-  };
+  // Locations with coordinates, in order. The same order drives the API
+  // origin ids (loc_0, loc_1, ...), the map markers and the route colours.
+  const validLocations = useMemo(() => locations.filter(loc => loc.coords !== null), [locations]);
 
-  // Search for places
+  const participants = useMemo(
+    () =>
+      validLocations.map((loc, index) => ({
+        id: loc.id,
+        name: shortName(loc.address, index),
+        latitude: loc.coords!.lat,
+        longitude: loc.coords!.lng,
+      })),
+    [validLocations]
+  );
+
+  const colorByLocationId = useMemo(
+    () => Object.fromEntries(validLocations.map((loc, i) => [loc.id, routeColor(i)])),
+    [validLocations]
+  );
+
+  const [resultColors, setResultColors] = useState<Record<string, string>>({});
+
   const handleSearch = async () => {
-    // Validate that we have at least 2 locations with coordinates
-    const validLocations = locations.filter(loc => loc.coords !== null);
     if (validLocations.length < 2) {
-      setError('Please enter at least 2 locations');
+      setError('Add at least two starting points, choosing each one from the address suggestions.');
       return;
     }
 
@@ -120,220 +118,182 @@ export default function QuickModePage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          locations: validLocations.map(loc => ({
+          locations: validLocations.map((loc, index) => ({
             lat: loc.coords!.lat,
             lng: loc.coords!.lng,
-            address: loc.address,
+            name: shortName(loc.address, index),
           })),
           placeTypes: selectedTypes,
         }),
       });
 
       if (!res.ok) {
-        throw new Error('Failed to search');
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(data?.error || 'Search didn’t work this time. Try again in a moment.');
       }
 
-      const data = await res.json();
+      const data = (await res.json()) as {
+        places?: PlaceWithTravel[];
+        center: LatLng;
+        searchRadius: number;
+      };
       setPlaces(data.places || []);
       setCenter(data.center);
       setSearchRadius(data.searchRadius);
+      setSelectedPlaceId(null);
+      setResultColors(
+        Object.fromEntries(validLocations.map((_, i) => [`loc_${i}`, routeColor(i)]))
+      );
       setHasSearched(true);
     } catch (err) {
-      setError('Failed to find places. Please try again.');
+      setError(err instanceof Error ? err.message : 'Search didn’t work this time. Try again in a moment.');
     } finally {
       setIsSearching(false);
     }
   };
 
-  // Create participants from locations for map display
-  const participants = locations
-    .filter(loc => loc.coords !== null)
-    .map((loc, index) => ({
-      id: loc.id,
-      name: loc.address || `Location ${index + 1}`,
-      latitude: loc.coords!.lat,
-      longitude: loc.coords!.lng,
-    }));
-
   const selectedPlace = places.find(p => p.placeId === selectedPlaceId);
-  const validLocationCount = locations.filter(loc => loc.coords !== null).length;
+  const maxDuration = Math.max(
+    0,
+    ...places.flatMap(p => (p.travelTimes ?? []).map(t => t.duration))
+  );
 
   return (
-    <div className="min-h-screen pb-10">
-      {/* Header */}
-      <div className="max-w-5xl mx-auto px-4 py-6">
-        <Link href="/" className="inline-flex items-center gap-2 text-gray-400 hover:text-white mb-6 transition-colors">
-          <ArrowLeft className="w-4 h-4" />
-          Back to home
-        </Link>
+    <div className="mx-auto max-w-6xl px-4 pt-10 pb-20 sm:px-6 sm:pt-12">
+      <h1 className="heading">Quick search</h1>
+      <p className="mt-2 max-w-[56ch] text-ink-soft">
+        Type in where everyone is starting from and we’ll suggest places with
+        balanced travel times. Nothing is saved or shared.
+      </p>
 
-        <div className="flex items-center gap-3 mb-2">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center">
-            <Sparkles className="w-5 h-5 text-white" />
-          </div>
-          <h1 className="text-2xl md:text-3xl font-bold">Quick Mode</h1>
-        </div>
-        <p className="text-gray-400">
-          Enter your group's locations and find the perfect meeting spot instantly
-        </p>
-      </div>
-
-      {/* Main Content */}
-      <div className="max-w-5xl mx-auto px-4">
-        <div className="grid lg:grid-cols-2 gap-6">
-          {/* Left Column - Input Form */}
-          <div className="space-y-6">
-            {/* Location Inputs */}
-            <div className="glass-card p-5">
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="font-semibold flex items-center gap-2">
-                  <MapPin className="w-4 h-4 text-indigo-400" />
-                  Locations ({validLocationCount})
-                </h2>
-                <button
-                  onClick={addLocation}
-                  className="btn-secondary py-1.5 px-3 text-sm"
-                >
-                  <Plus className="w-4 h-4" />
-                  Add
-                </button>
-              </div>
-
-              <div className="space-y-3">
-                <AnimatePresence mode="popLayout">
-                  {locations.map((loc, index) => (
-                    <motion.div
-                      key={loc.id}
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: 'auto' }}
-                      exit={{ opacity: 0, height: 0 }}
-                      className="flex items-center gap-2"
-                    >
-                      <div className="w-6 h-6 rounded-full bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-xs font-medium text-indigo-400">
-                        {index + 1}
-                      </div>
-                      <div className="flex-1">
-                        <LocationInput
-                          value={loc.address}
-                          onChange={(val) => updateLocation(loc.id, val, loc.coords)}
-                          onLocationSelect={(data) => updateLocation(loc.id, data.address, { lat: data.lat, lng: data.lng })}
-                          placeholder={`Location ${index + 1}`}
-                        />
-                      </div>
-                      {locations.length > 2 && (
-                        <button
-                          onClick={() => removeLocation(loc.id)}
-                          className="p-2 hover:bg-white/10 rounded-lg transition-colors text-gray-400 hover:text-red-400"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
+      <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-10">
+        {/* Inputs */}
+        <div className="space-y-8">
+          <fieldset>
+            <legend className="label">Starting points</legend>
+            <ul className="space-y-2.5">
+              {locations.map((loc, index) => {
+                const validIndex = validLocations.findIndex(v => v.id === loc.id);
+                return (
+                  <li key={loc.id} className="flex items-center gap-2.5">
+                    <span className="w-6">
+                      {validIndex >= 0 ? (
+                        <RouteSwatch color={colorByLocationId[loc.id]} />
+                      ) : (
+                        <span aria-hidden className="ml-0.5 block h-1 w-4 rounded-full bg-rule" />
                       )}
-                    </motion.div>
-                  ))}
-                </AnimatePresence>
-              </div>
-            </div>
-
-            {/* Place Type Selector */}
-            <div className="glass-card p-5">
-              <h2 className="font-semibold mb-4 flex items-center gap-2">
-                <Users className="w-4 h-4 text-emerald-400" />
-                What are you looking for?
-              </h2>
-              <PlaceTypeSelector
-                selectedTypes={selectedTypes}
-                onChange={setSelectedTypes}
-              />
-            </div>
-
-            {/* Search Button */}
-            <button
-              onClick={handleSearch}
-              disabled={validLocationCount < 2 || isSearching}
-              className="btn-primary w-full py-4 text-lg disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {isSearching ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  Finding places...
-                </>
-              ) : (
-                <>
-                  <Search className="w-5 h-5" />
-                  Find Meeting Places
-                </>
-              )}
-            </button>
-
-            {error && (
-              <div className="glass-card p-4 border border-red-500/30 bg-red-500/10 text-red-400 text-sm">
-                {error}
-              </div>
-            )}
-          </div>
-
-          {/* Right Column - Map & Results */}
-          <div className="space-y-4">
-            {/* Map */}
-            <div className="h-[300px] lg:h-[350px] glass-card overflow-hidden">
-              <MapContainer
-                participants={participants}
-                center={center || undefined}
-                searchRadius={searchRadius}
-                selectedPlace={selectedPlace ? {
-                  placeId: selectedPlace.placeId,
-                  name: selectedPlace.name,
-                  location: selectedPlace.location,
-                } : undefined}
-              />
-            </div>
-
-            {/* Results */}
-            {hasSearched && (
-              <div className="space-y-3">
-                <h2 className="font-semibold">
-                  Suggested Places ({places.length})
-                </h2>
-                
-                {places.length === 0 ? (
-                  <div className="glass-card p-6 text-center text-gray-400">
-                    No places found. Try different place types or locations.
-                  </div>
-                ) : (
-                  <div className="space-y-3 max-h-[400px] overflow-y-auto pr-1">
-                    {places.map((place) => (
-                      <PlaceCard
-                        key={place.placeId}
-                        place={place}
-                        isSelected={place.placeId === selectedPlaceId}
-                        onSelect={() => setSelectedPlaceId(
-                          place.placeId === selectedPlaceId ? null : place.placeId
-                        )}
-                        onViewDetails={() => {
-                          window.open(
-                            `https://www.google.com/maps/place/?q=place_id:${place.placeId}`,
-                            '_blank'
-                          );
-                        }}
+                    </span>
+                    <div className="flex-1">
+                      <LocationInput
+                        id={`start-${loc.id}`}
+                        value={loc.address}
+                        onChange={(val) => updateLocation(loc.id, val, null)}
+                        onLocationSelect={(data) =>
+                          updateLocation(loc.id, data.address, { lat: data.lat, lng: data.lng })
+                        }
+                        placeholder={`Starting point ${index + 1}`}
                       />
-                    ))}
-                  </div>
-                )}
-              </div>
+                    </div>
+                    {locations.length > 2 && (
+                      <button
+                        type="button"
+                        onClick={() => removeLocation(loc.id)}
+                        aria-label={`Remove starting point ${index + 1}`}
+                        className="rounded-md p-2 text-ink-soft hover:bg-surface hover:text-danger"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            {locations.length < MAX_LOCATIONS && (
+              <button type="button" onClick={addLocation} className="btn btn-quiet btn-sm mt-3">
+                <Plus className="h-4 w-4" />
+                Add a starting point
+              </button>
             )}
+          </fieldset>
 
-            {!hasSearched && (
-              <div className="glass-card p-8 text-center">
-                <div className="w-16 h-16 rounded-full bg-gradient-to-br from-indigo-500/20 to-purple-500/20 border border-indigo-500/30 flex items-center justify-center mx-auto mb-4">
-                  <MapPin className="w-8 h-8 text-indigo-400" />
-                </div>
-                <h3 className="font-semibold mb-2">Enter Your Locations</h3>
-                <p className="text-sm text-gray-400">
-                  Add at least 2 locations, select what you're looking for, and we'll find the perfect middle ground.
-                </p>
-              </div>
+          <PlaceTypeSelector selectedTypes={selectedTypes} onChange={setSelectedTypes} />
+
+          <div>
+            <button
+              type="button"
+              onClick={handleSearch}
+              disabled={validLocations.length < 2 || selectedTypes.length === 0 || isSearching}
+              className="btn w-full"
+            >
+              {isSearching && <Loader2 className="h-4 w-4 animate-spin" />}
+              {isSearching ? 'Finding places…' : 'Find places'}
+            </button>
+            {validLocations.length < 2 && (
+              <p className="mt-2 text-sm text-ink-soft">
+                Pick at least two addresses from the suggestions to search.
+              </p>
+            )}
+            {error && (
+              <p role="alert" className="notice-error mt-4">
+                {error}
+              </p>
             )}
           </div>
+        </div>
+
+        {/* Map and results */}
+        <div className="space-y-6">
+          <div className="h-[320px] overflow-hidden rounded-xl border-[1.5px] border-rule-soft lg:h-[380px]">
+            <MapContainer
+              participants={participants}
+              center={center || undefined}
+              searchRadius={searchRadius}
+              selectedPlace={
+                selectedPlace
+                  ? { placeId: selectedPlace.placeId, name: selectedPlace.name, location: selectedPlace.location }
+                  : undefined
+              }
+            />
+          </div>
+
+          {hasSearched ? (
+            <section aria-labelledby="results-heading">
+              <h2 id="results-heading" className="text-lg font-bold">
+                {places.length === 0
+                  ? 'No places found'
+                  : `${places.length} places, shortest average trip first`}
+              </h2>
+              {places.length === 0 ? (
+                <p className="mt-2 text-ink-soft">
+                  Nothing matched near the meeting point. Try adding another place type.
+                </p>
+              ) : (
+                <ol className="mt-4 space-y-3">
+                  {places.map((place, i) => (
+                    <li key={place.placeId}>
+                      <PlaceCard
+                        place={place}
+                        rank={i + 1}
+                        maxDuration={maxDuration}
+                        colors={resultColors}
+                        isSelected={place.placeId === selectedPlaceId}
+                        onSelect={() =>
+                          setSelectedPlaceId(place.placeId === selectedPlaceId ? null : place.placeId)
+                        }
+                        selectLabel="Show on map"
+                        selectedLabel="Shown on map"
+                      />
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          ) : (
+            <p className="text-ink-soft">
+              Suggestions appear here, ranked by average travel time, with each
+              person’s trip shown in their colour.
+            </p>
+          )}
         </div>
       </div>
     </div>

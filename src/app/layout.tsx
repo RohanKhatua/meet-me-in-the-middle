@@ -1,22 +1,23 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Overpass } from "next/font/google";
 import "./globals.css";
 import { Header } from "@/components/layout";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+// Overpass descends from Highway Gothic, the US road-sign typeface.
+const overpass = Overpass({
+  variable: "--font-overpass",
   subsets: ["latin"],
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+const title = "Meet me in the middle";
+const description = "Find a place to meet where nobody gets stuck with the long trip. Everyone adds where they're starting from; we suggest places with balanced travel times.";
 
 export const metadata: Metadata = {
-  title: "MeetMiddle - Find the Perfect Meeting Spot",
-  description: "Find equitable meeting locations for your group based on travel time and distance. Real-time collaboration to pick the perfect spot.",
+  title,
+  description,
   keywords: ["meeting point", "meeting place finder", "group meetup", "central location"],
+  openGraph: { title, description, type: "website", siteName: title },
+  twitter: { card: "summary", title, description },
 };
 
 export default function RootLayout({
@@ -25,14 +26,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
-      <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
-      >
+    <html lang="en" className={overpass.variable}>
+      <body>
         <Header />
-        <main className="pt-16">
-          {children}
-        </main>
+        <main>{children}</main>
       </body>
     </html>
   );

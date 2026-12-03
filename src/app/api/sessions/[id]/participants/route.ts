@@ -1,83 +1,33 @@
 /**
  * Session Participants API Route
- * 
+ *
  * GET - Get all participants for a session
  * POST - Join a session (add participant)
  * DELETE - Leave a session (remove participant)
+ *
+ * Join/leave events are broadcast over Pusher; each client then re-fetches
+ * suggested places itself (see /api/sessions/[id]/places).
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/db';
+import { getDb } from '@/db';
 import { sessions, participants } from '@/db/schema';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, count } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
-import { 
-  broadcastParticipantJoined, 
-  broadcastParticipantLeft,
-  broadcastPlacesUpdated 
-} from '@/lib/pusher/server';
-import { findOptimalMeetingPoint } from '@/lib/algorithm';
-import { searchNearbyPlaces, type PlaceType } from '@/lib/google-maps';
+import { broadcastToSession } from '@/lib/pusher/server';
+import { MAX_MATRIX_ORIGINS } from '@/lib/google-maps';
+import { cleanString, isLatLng, MAX_ADDRESS_LENGTH, MAX_NAME_LENGTH } from '@/lib/validation';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
 }
 
-async function recalculateAndBroadcastPlaces(sessionId: string) {
-  // Get all participants
-  const allParticipants = await db.query.participants.findMany({
-    where: eq(participants.sessionId, sessionId),
-  });
-
-  // Need at least 2 participants to calculate center
-  if (allParticipants.length < 2) {
-    return;
-  }
-
-  // Get session to check place types
-  const session = await db.query.sessions.findFirst({
-    where: eq(sessions.id, sessionId),
-  });
-
-  if (!session) return;
-
-  const placeTypes: PlaceType[] = session.placeTypes 
-    ? JSON.parse(session.placeTypes) 
-    : ['restaurant'];
-
-  // Calculate optimal meeting point
-  const locations = allParticipants.map(p => ({
-    lat: p.latitude,
-    lng: p.longitude,
-  }));
-
-  const result = findOptimalMeetingPoint(locations);
-
-  // Search for places near the center
-  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY!;
-  
-  try {
-    const places = await searchNearbyPlaces(
-      result.center,
-      result.searchRadius,
-      placeTypes,
-      apiKey
-    );
-
-    // Broadcast the updated places to all session members
-    await broadcastPlacesUpdated(
-      sessionId,
-      places.slice(0, 10), // Limit to top 10
-      result.center,
-      result.searchRadius
-    );
-  } catch (error) {
-    console.error('Error searching places:', error);
-  }
-}
+/** Bounded by how many origins one Distance Matrix request can take. */
+const MAX_PARTICIPANTS = MAX_MATRIX_ORIGINS;
 
 export async function GET(request: NextRequest, { params }: RouteParams) {
   try {
+    const db = getDb();
     const { id: sessionId } = await params;
 
     // Verify session exists
@@ -117,13 +67,17 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
 export async function POST(request: NextRequest, { params }: RouteParams) {
   try {
+    const db = getDb();
     const { id: sessionId } = await params;
-    const body = await request.json();
-    const { name, latitude, longitude, address } = body;
+    const body = (await request.json()) as Record<string, unknown> | null;
 
-    if (!name || latitude === undefined || longitude === undefined) {
+    const name = cleanString(body?.name, MAX_NAME_LENGTH);
+    const address = cleanString(body?.address, MAX_ADDRESS_LENGTH);
+    const location = { lat: body?.latitude, lng: body?.longitude };
+
+    if (!name || !isLatLng(location)) {
       return NextResponse.json(
-        { error: 'Name and location are required' },
+        { error: 'Name and a valid location are required' },
         { status: 400 }
       );
     }
@@ -140,47 +94,48 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       );
     }
 
-    if (session.status !== 'active') {
+    if (session.status !== 'active' || session.expiresAt < new Date()) {
       return NextResponse.json(
         { error: 'Session is no longer active' },
         { status: 400 }
       );
     }
 
-    // Create participant
-    const participantId = nanoid(10);
+    const [{ value: participantCount }] = await db
+      .select({ value: count() })
+      .from(participants)
+      .where(eq(participants.sessionId, sessionId));
+
+    if (participantCount >= MAX_PARTICIPANTS) {
+      return NextResponse.json(
+        { error: `Sessions are limited to ${MAX_PARTICIPANTS} participants` },
+        { status: 400 }
+      );
+    }
+
     const newParticipant = {
-      id: participantId,
+      id: nanoid(10),
       name,
       sessionId,
-      latitude,
-      longitude,
-      address: address || null,
+      latitude: location.lat,
+      longitude: location.lng,
+      address,
       joinedAt: new Date(),
     };
 
     await db.insert(participants).values(newParticipant);
 
-    // Broadcast to other participants
-    await broadcastParticipantJoined(sessionId, {
-      id: participantId,
+    const payload = {
+      id: newParticipant.id,
       name,
-      latitude,
-      longitude,
+      latitude: location.lat,
+      longitude: location.lng,
       address,
-    });
+    };
 
-    // Recalculate places with new participant
-    await recalculateAndBroadcastPlaces(sessionId);
+    await broadcastToSession(sessionId, 'participant-joined', { participant: payload });
 
-    return NextResponse.json({
-      id: participantId,
-      name,
-      latitude,
-      longitude,
-      address,
-      joinedAt: newParticipant.joinedAt,
-    });
+    return NextResponse.json({ ...payload, joinedAt: newParticipant.joinedAt });
   } catch (error) {
     console.error('Error adding participant:', error);
     return NextResponse.json(
@@ -192,6 +147,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
 export async function DELETE(request: NextRequest, { params }: RouteParams) {
   try {
+    const db = getDb();
     const { id: sessionId } = await params;
     const { searchParams } = new URL(request.url);
     const participantId = searchParams.get('participantId');
@@ -203,19 +159,19 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       );
     }
 
-    // Delete the participant
-    await db.delete(participants).where(
-      and(
-        eq(participants.id, participantId),
-        eq(participants.sessionId, sessionId)
+    const deleted = await db
+      .delete(participants)
+      .where(
+        and(
+          eq(participants.id, participantId),
+          eq(participants.sessionId, sessionId)
+        )
       )
-    );
+      .returning({ id: participants.id });
 
-    // Broadcast to other participants
-    await broadcastParticipantLeft(sessionId, participantId);
-
-    // Recalculate places without this participant
-    await recalculateAndBroadcastPlaces(sessionId);
+    if (deleted.length > 0) {
+      await broadcastToSession(sessionId, 'participant-left', { participantId });
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {

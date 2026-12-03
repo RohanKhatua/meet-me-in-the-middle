@@ -2,13 +2,14 @@
 
 /**
  * Pusher Client Hook
- * 
+ *
  * React hook for subscribing to session events on the client
  */
 
-import { useEffect, useCallback, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import PusherClient from 'pusher-js';
-import type { SessionEvent } from './server';
+import type { SessionEventPayloads, SessionParticipantPayload } from './server';
+import type { PlaceDetails } from '@/lib/google-maps';
 
 let pusherClient: PusherClient | null = null;
 
@@ -22,20 +23,9 @@ function getPusherClient(): PusherClient {
 }
 
 export interface SessionEventHandlers {
-  onParticipantJoined?: (participant: {
-    id: string;
-    name: string;
-    latitude: number;
-    longitude: number;
-    address?: string;
-  }) => void;
+  onParticipantJoined?: (participant: SessionParticipantPayload) => void;
   onParticipantLeft?: (participantId: string) => void;
-  onPlacesUpdated?: (data: {
-    places: any[];
-    center: { lat: number; lng: number };
-    searchRadius: number;
-  }) => void;
-  onSessionCompleted?: (selectedPlace: any) => void;
+  onSessionCompleted?: (selectedPlace: PlaceDetails) => void;
 }
 
 /**
@@ -45,8 +35,11 @@ export function useSessionChannel(
   sessionId: string | null,
   handlers: SessionEventHandlers
 ): void {
+  // Keep the latest handlers without resubscribing on every render.
   const handlersRef = useRef(handlers);
-  handlersRef.current = handlers;
+  useLayoutEffect(() => {
+    handlersRef.current = handlers;
+  });
 
   useEffect(() => {
     if (!sessionId) return;
@@ -55,23 +48,15 @@ export function useSessionChannel(
     const channelName = `session-${sessionId}`;
     const channel = client.subscribe(channelName);
 
-    channel.bind('participant-joined', (data: any) => {
+    channel.bind('participant-joined', (data: SessionEventPayloads['participant-joined']) => {
       handlersRef.current.onParticipantJoined?.(data.participant);
     });
 
-    channel.bind('participant-left', (data: any) => {
+    channel.bind('participant-left', (data: SessionEventPayloads['participant-left']) => {
       handlersRef.current.onParticipantLeft?.(data.participantId);
     });
 
-    channel.bind('places-updated', (data: any) => {
-      handlersRef.current.onPlacesUpdated?.({
-        places: data.places,
-        center: data.center,
-        searchRadius: data.searchRadius,
-      });
-    });
-
-    channel.bind('session-completed', (data: any) => {
+    channel.bind('session-completed', (data: SessionEventPayloads['session-completed']) => {
       handlersRef.current.onSessionCompleted?.(data.selectedPlace);
     });
 
@@ -80,14 +65,4 @@ export function useSessionChannel(
       client.unsubscribe(channelName);
     };
   }, [sessionId]);
-}
-
-/**
- * Disconnect the Pusher client (call on unmount if needed)
- */
-export function disconnectPusher(): void {
-  if (pusherClient) {
-    pusherClient.disconnect();
-    pusherClient = null;
-  }
 }
