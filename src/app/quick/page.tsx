@@ -53,7 +53,7 @@ interface SearchSummary {
 
 const MAX_LOCATIONS = 10;
 
-/** "Andheri West, Mumbai, Maharashtra" -> "Andheri West" */
+/** "Indiranagar, Bengaluru, Karnataka" -> "Indiranagar" */
 const shortName = (address: string, index: number) =>
   address.split(',')[0].trim() || `Start ${index + 1}`;
 
