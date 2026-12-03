@@ -1,13 +1,14 @@
 'use client';
 
 /**
- * Place Card Component
- * 
- * Displays a single place with photo, rating, and travel times
+ * Place Card
+ *
+ * One ranked suggestion: what the place is, and how long each person would
+ * travel to get there, drawn as bars in their route colour so an unfair
+ * option is visible at a glance.
  */
 
-import { motion } from 'framer-motion';
-import { Star, Clock, ExternalLink } from 'lucide-react';
+import { Star } from 'lucide-react';
 
 interface TravelTime {
   participantId: string;
@@ -33,169 +34,137 @@ interface PlaceData {
 
 interface PlaceCardProps {
   place: PlaceData;
-  onSelect?: () => void;
-  onViewDetails?: () => void;
+  rank: number;
+  /** Longest trip (seconds) across all listed places, so bars compare between cards. */
+  maxDuration: number;
+  /** Route colour for each participant id. */
+  colors: Record<string, string>;
   isSelected?: boolean;
+  onSelect?: () => void;
+  selectLabel?: string;
+  selectedLabel?: string;
 }
+
+const minutes = (seconds: number) => Math.round(seconds / 60);
 
 export function PlaceCard({
   place,
-  onSelect,
-  onViewDetails,
+  rank,
+  maxDuration,
+  colors,
   isSelected = false,
+  onSelect,
+  selectLabel = 'Choose this place',
+  selectedLabel = 'Chosen',
 }: PlaceCardProps) {
-  const renderStars = (rating: number) => {
-    const fullStars = Math.floor(rating);
-    const hasHalfStar = rating % 1 >= 0.5;
-    
-    return (
-      <div className="flex items-center gap-1">
-        {[...Array(5)].map((_, i) => (
-          <Star
-            key={i}
-            className={`w-3 h-3 ${
-              i < fullStars
-                ? 'fill-yellow-400 text-yellow-400'
-                : i === fullStars && hasHalfStar
-                ? 'fill-yellow-400/50 text-yellow-400'
-                : 'text-gray-600'
-            }`}
-          />
-        ))}
-        <span className="text-sm text-gray-400 ml-1">
-          {rating.toFixed(1)}
-        </span>
-        {place.userRatingsTotal && (
-          <span className="text-xs text-gray-500">
-            ({place.userRatingsTotal.toLocaleString()})
-          </span>
-        )}
-      </div>
-    );
-  };
-
-  const getPriceLevel = (level?: number) => {
-    if (!level) return null;
-    return '₹'.repeat(level);
-  };
-
-  // Calculate average travel time
-  const avgDuration = place.travelTimes?.length
-    ? Math.round(
-        place.travelTimes.reduce((sum, t) => sum + t.duration, 0) /
-          place.travelTimes.length /
-          60
-      )
-    : null;
+  const travelTimes = place.travelTimes ?? [];
+  const longest = travelTimes.length ? Math.max(...travelTimes.map(t => t.duration)) : 0;
+  const average = travelTimes.length
+    ? travelTimes.reduce((sum, t) => sum + t.duration, 0) / travelTimes.length
+    : 0;
+  const scale = Math.max(maxDuration, longest, 1);
+  const mapsUrl = `https://www.google.com/maps/place/?q=place_id:${place.placeId}`;
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      className={`
-        place-card group
-        ${isSelected ? 'border-indigo-500 bg-indigo-500/10' : ''}
-      `}
-      onClick={onSelect}
+    <article
+      className={`panel p-4 sm:p-5 transition-colors ${
+        isSelected ? 'border-ink shadow-[0_0_0_1.5px_var(--ink)]' : ''
+      }`}
     >
-      <div className="flex gap-4">
-        {/* Photo */}
-        {place.photos?.[0] && (
-          <div className="w-24 h-24 rounded-lg overflow-hidden flex-shrink-0 bg-gray-800">
-            <img
-              src={place.photos[0].url}
-              alt={place.name}
-              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-            />
-          </div>
-        )}
+      <div className="flex gap-3 sm:gap-4">
+        <span
+          className="tabular w-7 shrink-0 pt-0.5 text-2xl font-extrabold leading-none text-ink-soft"
+          aria-label={`Rank ${rank}`}
+        >
+          {rank}
+        </span>
 
-        {/* Info */}
-        <div className="flex-1 min-w-0">
-          <div className="flex items-start justify-between gap-2">
-            <h3 className="font-semibold truncate">{place.name}</h3>
-            {place.isOpen !== undefined && (
-              <span
-                className={`text-xs px-2 py-0.5 rounded-full flex-shrink-0 ${
-                  place.isOpen
-                    ? 'bg-green-500/20 text-green-400'
-                    : 'bg-red-500/20 text-red-400'
-                }`}
-              >
-                {place.isOpen ? 'Open' : 'Closed'}
-              </span>
-            )}
-          </div>
-
-          <p className="text-sm text-gray-400 truncate mt-1">{place.address}</p>
-
-          <div className="flex items-center gap-3 mt-2">
-            {place.rating && renderStars(place.rating)}
-            {place.priceLevel && (
-              <span className="text-sm text-gray-400">
-                {getPriceLevel(place.priceLevel)}
-              </span>
-            )}
-          </div>
-
-          {/* Travel Times Summary */}
-          {avgDuration && (
-            <div className="flex items-center gap-4 mt-3 text-sm">
-              <div className="flex items-center gap-1 text-cyan-400">
-                <Clock className="w-4 h-4" />
-                <span>~{avgDuration} min avg</span>
-              </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className="text-lg font-bold leading-snug">{place.name}</h3>
+              <p className="truncate text-sm text-ink-soft">{place.address}</p>
             </div>
-          )}
-        </div>
-      </div>
+            {place.photos?.[0] && (
+              // Served by /api/photo, which already sizes and caches it; next/image would add a second optimizer hop.
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={place.photos[0].url}
+                alt=""
+                loading="lazy"
+                className="size-16 shrink-0 rounded-lg bg-rule-soft object-cover"
+              />
+            )}
+          </div>
 
-      {/* Travel Times Detail */}
-      {place.travelTimes && place.travelTimes.length > 0 && (
-        <div className="mt-4 pt-3 border-t border-white/10">
-          <p className="text-xs text-gray-500 mb-2">Travel times:</p>
-          <div className="grid grid-cols-2 gap-2">
-            {place.travelTimes.map((tt) => (
-              <div
-                key={tt.participantId}
-                className="flex items-center gap-2 text-xs"
+          <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-sm text-ink-soft">
+            {place.rating !== undefined && (
+              <span className="inline-flex items-center gap-1">
+                <Star className="size-3.5 fill-[#d99a00] text-[#d99a00]" aria-hidden />
+                <span className="tabular font-semibold text-ink">{place.rating.toFixed(1)}</span>
+                {place.userRatingsTotal !== undefined && (
+                  <span className="tabular">({place.userRatingsTotal.toLocaleString()})</span>
+                )}
+              </span>
+            )}
+            {!!place.priceLevel && (
+              <span aria-label={`Price level ${place.priceLevel} of 4`}>{'₹'.repeat(place.priceLevel)}</span>
+            )}
+            {place.isOpen !== undefined && (
+              <span className={place.isOpen ? 'font-semibold text-ok' : 'font-semibold text-danger'}>
+                {place.isOpen ? 'Open now' : 'Closed now'}
+              </span>
+            )}
+          </p>
+
+          {travelTimes.length > 0 ? (
+            <div className="mt-4">
+              <p className="text-sm">
+                <span className="tabular font-bold">{minutes(average)} min</span> average,{' '}
+                <span className="tabular font-bold">{minutes(longest)} min</span> longest
+              </p>
+              <ul className="mt-2 space-y-1.5">
+                {travelTimes.map((tt) => (
+                  <li
+                    key={tt.participantId}
+                    className="grid grid-cols-[minmax(0,6.5rem)_1fr_3.5rem] items-center gap-3 text-sm"
+                  >
+                    <span className="truncate">{tt.participantName}</span>
+                    <span className="h-2 overflow-hidden rounded-full bg-rule-soft">
+                      <span
+                        className="block h-full rounded-full"
+                        style={{
+                          width: `${Math.max((tt.duration / scale) * 100, 4)}%`,
+                          background: colors[tt.participantId] ?? 'var(--ink-soft)',
+                        }}
+                      />
+                    </span>
+                    <span className="tabular text-right text-ink-soft">{minutes(tt.duration)} min</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className="mt-3 text-sm text-ink-soft">Travel times aren’t available for this place.</p>
+          )}
+
+          <div className="mt-4 flex flex-wrap gap-2">
+            {onSelect && (
+              <button
+                type="button"
+                onClick={onSelect}
+                aria-pressed={isSelected}
+                className={isSelected ? 'btn btn-sm' : 'btn btn-quiet btn-sm'}
               >
-                <div className="w-5 h-5 rounded-full bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center text-white text-[10px] font-bold">
-                  {tt.participantName?.charAt(0) || '?'}
-                </div>
-                <span className="text-gray-400 truncate">
-                  {tt.participantName}
-                </span>
-                <span className="text-white ml-auto">{tt.durationText}</span>
-              </div>
-            ))}
+                {isSelected ? selectedLabel : selectLabel}
+              </button>
+            )}
+            <a href={mapsUrl} target="_blank" rel="noopener noreferrer" className="btn btn-quiet btn-sm">
+              Open in Google Maps
+            </a>
           </div>
         </div>
-      )}
-
-      {/* Actions */}
-      <div className="mt-4 flex gap-2">
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onSelect?.();
-          }}
-          className={`flex-1 btn-primary text-sm py-2 ${
-            isSelected ? 'bg-green-500' : ''
-          }`}
-        >
-          {isSelected ? 'Selected' : 'Select This Place'}
-        </button>
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onViewDetails?.();
-          }}
-          className="btn-secondary py-2 px-3"
-        >
-          <ExternalLink className="w-4 h-4" />
-        </button>
       </div>
-    </motion.div>
+    </article>
   );
 }

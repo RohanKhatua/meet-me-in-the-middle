@@ -37,6 +37,37 @@ export interface TravelTimeResult {
   durationText: string;
 }
 
+interface TextValue {
+  text: string;
+  value: number;
+}
+
+interface DirectionsResponse {
+  status: string;
+  routes: Array<{
+    overview_polyline: { points: string };
+    legs: Array<{
+      distance: TextValue;
+      duration: TextValue;
+      start_address: string;
+      end_address: string;
+      steps: Array<{ html_instructions: string; distance: TextValue; duration: TextValue }>;
+    }>;
+  }>;
+}
+
+interface DistanceMatrixResponse {
+  status: string;
+  error_message?: string;
+  rows: Array<{
+    elements: Array<{ status: string; distance?: TextValue; duration?: TextValue }>;
+  }>;
+}
+
+/** Distance Matrix allows at most 25 origins, 25 destinations and 100 elements per request. */
+export const MAX_MATRIX_ORIGINS = 10;
+export const MAX_MATRIX_DESTINATIONS = 10;
+
 /**
  * Get directions between two points
  */
@@ -53,7 +84,7 @@ export async function getDirections(
   url.searchParams.set('key', apiKey);
   
   const response = await fetch(url.toString());
-  const data = await response.json();
+  const data: DirectionsResponse = await response.json();
   
   if (data.status !== 'OK') {
     throw new Error(`Directions API error: ${data.status}`);
@@ -70,7 +101,7 @@ export async function getDirections(
     polyline: route.overview_polyline.points,
     startAddress: leg.start_address,
     endAddress: leg.end_address,
-    steps: leg.steps.map((step: any) => ({
+    steps: leg.steps.map((step) => ({
       instruction: step.html_instructions.replace(/<[^>]*>/g, ''),
       distance: step.distance.text,
       duration: step.duration.text,
@@ -79,50 +110,58 @@ export async function getDirections(
 }
 
 /**
- * Get travel times from multiple origins to a single destination
- * Uses the Distance Matrix API
+ * Get travel times from every origin to every destination in a single
+ * Distance Matrix request.
+ *
+ * Returns one array per destination (same order as `destinations`), holding a
+ * result for each origin that has a route. Origins without a route are omitted.
  */
-export async function getTravelTimes(
+export async function getTravelTimeMatrix(
   origins: Array<{ id: string; location: LatLng }>,
-  destination: LatLng,
+  destinations: LatLng[],
   mode: TravelMode,
   apiKey: string
-): Promise<TravelTimeResult[]> {
-  if (origins.length === 0) return [];
-  
-  const originsParam = origins
-    .map(o => `${o.location.lat},${o.location.lng}`)
-    .join('|');
-  
+): Promise<TravelTimeResult[][]> {
+  if (origins.length === 0 || destinations.length === 0) {
+    return destinations.map(() => []);
+  }
+  if (origins.length > MAX_MATRIX_ORIGINS || destinations.length > MAX_MATRIX_DESTINATIONS) {
+    throw new Error(
+      `Distance Matrix request too large: ${origins.length} origins x ${destinations.length} destinations`
+    );
+  }
+
   const url = new URL('https://maps.googleapis.com/maps/api/distancematrix/json');
-  url.searchParams.set('origins', originsParam);
-  url.searchParams.set('destinations', `${destination.lat},${destination.lng}`);
+  url.searchParams.set('origins', origins.map(o => `${o.location.lat},${o.location.lng}`).join('|'));
+  url.searchParams.set('destinations', destinations.map(d => `${d.lat},${d.lng}`).join('|'));
   url.searchParams.set('mode', mode);
   url.searchParams.set('key', apiKey);
-  
+
   const response = await fetch(url.toString());
-  const data = await response.json();
-  
+  const data: DistanceMatrixResponse = await response.json();
+
   if (data.status !== 'OK') {
+    console.error('Distance Matrix API error:', data.status, data.error_message);
     throw new Error(`Distance Matrix API error: ${data.status}`);
   }
-  
-  const results: TravelTimeResult[] = [];
-  
-  data.rows.forEach((row: any, index: number) => {
-    const element = row.elements[0];
-    if (element.status === 'OK') {
-      results.push({
-        participantId: origins[index].id,
-        origin: origins[index].location,
-        distance: element.distance.value,
-        duration: element.duration.value,
-        distanceText: element.distance.text,
-        durationText: element.duration.text,
-      });
-    }
+
+  // Rows are origins, elements within a row are destinations.
+  const results: TravelTimeResult[][] = destinations.map(() => []);
+  data.rows.forEach((row, originIndex) => {
+    row.elements.forEach((element, destIndex) => {
+      if (element.status === 'OK' && element.distance && element.duration) {
+        results[destIndex].push({
+          participantId: origins[originIndex].id,
+          origin: origins[originIndex].location,
+          distance: element.distance.value,
+          duration: element.duration.value,
+          distanceText: element.distance.text,
+          durationText: element.duration.text,
+        });
+      }
+    });
   });
-  
+
   return results;
 }
 

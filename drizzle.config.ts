@@ -1,14 +1,9 @@
-import { config } from 'dotenv';
 import type { Config } from 'drizzle-kit';
 
-// Load .env.local for local development
-config({ path: '.env.local' });
-
+// Generates SQL migrations into ./drizzle; apply them with wrangler
+// (`npm run db:migrate:local` / `npm run db:migrate:remote`).
 export default {
   schema: './src/db/schema.ts',
   out: './drizzle',
-  dialect: 'postgresql',
-  dbCredentials: {
-    url: process.env.DATABASE_URL!,
-  },
+  dialect: 'sqlite',
 } satisfies Config;

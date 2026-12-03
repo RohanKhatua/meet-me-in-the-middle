@@ -1,77 +1,107 @@
 # Meet Me in the Middle
 
-A real-time collaborative application for finding equitable meeting locations for groups. Uses a smart algorithm to find places that minimize travel time for everyone.
+A real-time collaborative app for finding a fair meeting spot for a group. Everyone shares their location, and the app suggests places that keep travel time balanced, so no one has a much longer trip than the others.
+
+**Live demo:** https://mmitm.rohankhatua.dev
 
 ![Next.js](https://img.shields.io/badge/Next.js-16-black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)
-![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL-green)
+![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers%20%2B%20D1-f38020)
 
 ## Features
 
-- 🎯 **Fair Algorithm** - Uses geometric median + min-max optimization for equitable travel times
-- ⚡ **Real-time Updates** - Pusher-powered live collaboration as participants join
-- 🗺️ **Google Maps Integration** - Place search, reviews, ratings, and route visualization
-- 🔗 **Account-less Sessions** - Just share a URL to invite participants
-- 📱 **Mobile Friendly** - Responsive design works on any device
+- **Fair meeting point:** geometric median (Weiszfeld's algorithm) plus a min-max adjustment so the farthest person isn't penalized.
+- **Real-time sessions:** share a link; participants appear live for everyone via Pusher, and suggestions refresh as people join or leave.
+- **Quick Mode:** enter several addresses yourself to get suggestions without creating a session.
+- **Travel-time ranking:** candidates come from Google Places and are ranked by average drive time from every participant (one Distance Matrix request per search).
+- **No accounts:** a session is just a URL and expires after 24 hours.
 
-## Getting Started
+## How it works
+
+```
+participant locations
+  → central point          src/lib/algorithm/centralPoint.ts
+  → nearby places per type src/lib/google-maps/placesService.ts
+  → travel-time matrix     src/lib/google-maps/routesService.ts
+  → ranked suggestions     src/lib/meetingSearch.ts
+```
+
+Sessions and participants are stored in Cloudflare D1. Join, leave and finalize events are broadcast over Pusher, and each client then re-fetches suggestions.
+
+## Tech stack
+
+| Layer | Choice |
+| --- | --- |
+| Framework | Next.js 16 (App Router), React 19, TypeScript |
+| Hosting | Cloudflare Workers via [OpenNext](https://opennext.js.org/cloudflare) |
+| Database | Cloudflare D1 (SQLite) + Drizzle ORM |
+| Real-time | Pusher Channels |
+| Maps | Google Maps JavaScript, Places, Distance Matrix, Geocoding APIs |
+| Styling | Tailwind CSS 4, Framer Motion |
+
+### Production hardening
+
+- **Rate limiting:** routes that call paid Google APIs use the Workers Rate Limiting binding (30 req/min per IP).
+- **API key isolation:** place photos go through `/api/photo`, so the server key never appears in browser URLs. An optional separate server key (`GOOGLE_MAPS_API_KEY`) is supported.
+- **Input validation:** coordinates, names, place types and travel modes are validated on every API route.
+- **Cost bounds:** at most 10 participants per session and 10 candidates per search (one 10×10 Distance Matrix call).
+- **XSS-safe map labels:** participant names are rendered with `textContent`, never as HTML.
+
+## Local development
 
 ### Prerequisites
 
-- Node.js 18+
-- Supabase account (free tier)
-- Google Maps API key (with Places, Routes, Geocoding, Maps JS APIs enabled)
-- Pusher account (free tier)
+- Node.js 20+
+- A Google Cloud project **with billing enabled** and these APIs: Maps JavaScript, Places, Distance Matrix, Directions, Geocoding
+- A Pusher Channels app (free tier)
+- A Cloudflare account (free tier) for deployment
 
 ### Setup
 
-1. **Clone and install:**
-   ```bash
-   git clone <your-repo-url>
-   cd meet-me-in-the-middle
-   npm install
-   ```
+```bash
+npm install
+# create .env.local with the variables below
+npm run db:migrate:local     # create the local D1 database
+npm run dev                  # http://localhost:3000
+```
 
-2. **Configure environment:**
-   ```bash
-   cp .env.example .env.local
-   ```
-   
-   Fill in your credentials:
-   - `DATABASE_URL` - Supabase connection string (Settings → Database → Connection String)
-   - `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` - Google Cloud Console
-   - `NEXT_PUBLIC_PUSHER_KEY`, `PUSHER_SECRET`, etc. - Pusher dashboard
+| Variable | Used by | Notes |
+| --- | --- | --- |
+| `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | browser + server | Inlined at build time. Restrict by HTTP referrer for the browser. |
+| `GOOGLE_MAPS_API_KEY` | server (optional) | Separate API-restricted key for Places/Distance Matrix. Falls back to the public key. |
+| `NEXT_PUBLIC_PUSHER_KEY` | browser + server | Inlined at build time. |
+| `NEXT_PUBLIC_PUSHER_CLUSTER` | browser + server | e.g. `ap2`. Inlined at build time. |
+| `PUSHER_APP_ID` | server | |
+| `PUSHER_SECRET` | server | Secret. |
 
-3. **Push database schema:**
-   ```bash
-   npx drizzle-kit push
-   ```
+To run the production Worker build locally (workerd runtime + local D1):
 
-4. **Run development server:**
-   ```bash
-   npm run dev
-   ```
+```bash
+npm run preview
+```
 
-   Open [http://localhost:3000](http://localhost:3000)
+### Useful scripts
 
-## Tech Stack
+| Script | What it does |
+| --- | --- |
+| `npm run lint` / `npm run typecheck` | ESLint / `tsc --noEmit` |
+| `npm run db:generate` | Generate a SQL migration from `src/db/schema.ts` |
+| `npm run db:migrate:local` / `db:migrate:remote` | Apply migrations to local / production D1 |
+| `npm run cf-typegen` | Regenerate `cloudflare-env.d.ts` after changing `wrangler.jsonc` |
 
-- **Framework**: Next.js 16 (App Router)
-- **Database**: Supabase (PostgreSQL) + Drizzle ORM
-- **Real-time**: Pusher
-- **Maps**: Google Maps APIs
-- **Styling**: Tailwind CSS
-- **Animations**: Framer Motion
+## Deployment (Cloudflare Workers)
 
-## Deployment
+```bash
+npx wrangler login
+npx wrangler d1 create meet-me-in-the-middle   # put the database_id in wrangler.jsonc
+npm run db:migrate:remote
+npx wrangler secret put PUSHER_APP_ID
+npx wrangler secret put PUSHER_SECRET
+npm run deploy
+```
 
-### Vercel
-
-1. Push to GitHub
-2. Import project in Vercel
-3. Add environment variables in Vercel dashboard
-4. Deploy!
+`NEXT_PUBLIC_*` values are compiled into the bundle, so they must be set in the environment (or `.env.local`) when `npm run deploy` builds the app.
 
 ## License
 
-MIT
+[MIT](LICENSE)

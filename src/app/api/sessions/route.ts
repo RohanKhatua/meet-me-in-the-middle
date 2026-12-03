@@ -6,15 +6,20 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/db';
+import { getDb } from '@/db';
 import { sessions } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
+import { cleanString, parsePlaceTypes } from '@/lib/validation';
+
+const MAX_SESSION_NAME_LENGTH = 100;
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { name, placeTypes } = body;
+    const db = getDb();
+    const body = (await request.json()) as Record<string, unknown> | null;
+    const name = cleanString(body?.name, MAX_SESSION_NAME_LENGTH);
+    const placeTypes = parsePlaceTypes(body?.placeTypes);
 
     if (!name) {
       return NextResponse.json(
@@ -34,7 +39,7 @@ export async function POST(request: NextRequest) {
       id,
       name,
       status: 'active' as const,
-      placeTypes: placeTypes ? JSON.stringify(placeTypes) : null,
+      placeTypes: placeTypes.length ? JSON.stringify(placeTypes) : null,
       createdAt: now,
       expiresAt,
     };
@@ -45,10 +50,10 @@ export async function POST(request: NextRequest) {
       id: newSession.id,
       name: newSession.name,
       status: newSession.status,
-      placeTypes: placeTypes || [],
+      placeTypes,
       createdAt: newSession.createdAt.toISOString(),
       expiresAt: newSession.expiresAt.toISOString(),
-      shareUrl: `${process.env.NEXT_PUBLIC_APP_URL}/session/${newSession.id}`,
+      shareUrl: `${new URL(request.url).origin}/session/${newSession.id}`,
     });
   } catch (error) {
     console.error('Error creating session:', error);
@@ -61,6 +66,7 @@ export async function POST(request: NextRequest) {
 
 export async function GET(request: NextRequest) {
   try {
+    const db = getDb();
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
 

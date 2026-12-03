@@ -7,9 +7,10 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import Script from 'next/script';
 import type { LatLng } from '@/lib/algorithm';
 import { decodePolyline } from '@/lib/google-maps';
+import { loadGoogleMaps } from '@/lib/google-maps/loader';
+import { routeColor } from '@/lib/routeColors';
 
 interface Participant {
   id: string;
@@ -37,23 +38,38 @@ interface MapContainerProps {
   onPlaceClick?: (placeId: string) => void;
 }
 
-const PARTICIPANT_COLORS = [
-  '#6366f1', // indigo
-  '#22d3ee', // cyan
-  '#f43f5e', // rose
-  '#22c55e', // green
-  '#f59e0b', // amber
-  '#a855f7', // purple
-  '#ec4899', // pink
-  '#14b8a6', // teal
+const INK = '#18213a';
+const SURFACE = '#fbfcf9';
+
+/** Quiet paper-map style matching the site palette, so route colours stand out. */
+const MAP_STYLES: google.maps.MapTypeStyle[] = [
+  { elementType: 'geometry', stylers: [{ color: '#e6eae2' }] },
+  { elementType: 'labels.text.fill', stylers: [{ color: '#545e76' }] },
+  { elementType: 'labels.text.stroke', stylers: [{ color: '#f3f5f0' }] },
+  { featureType: 'administrative', elementType: 'geometry.stroke', stylers: [{ color: '#b9c0b4' }] },
+  { featureType: 'landscape.natural', elementType: 'geometry', stylers: [{ color: '#dfe5da' }] },
+  { featureType: 'poi', stylers: [{ visibility: 'off' }] },
+  { featureType: 'poi.park', elementType: 'geometry', stylers: [{ visibility: 'on' }, { color: '#d3ddcc' }] },
+  { featureType: 'road', elementType: 'geometry', stylers: [{ color: '#ffffff' }] },
+  { featureType: 'road', elementType: 'labels.icon', stylers: [{ visibility: 'off' }] },
+  { featureType: 'road.highway', elementType: 'geometry', stylers: [{ color: '#d5dace' }] },
+  { featureType: 'road.highway', elementType: 'geometry.stroke', stylers: [{ color: '#c2c8bb' }] },
+  { featureType: 'transit', stylers: [{ visibility: 'off' }] },
+  { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#c3d4dc' }] },
+  { featureType: 'water', elementType: 'labels.text.fill', stylers: [{ color: '#6b7d88' }] },
 ];
 
-// Declare google as a global
-declare global {
-  interface Window {
-    google: typeof google;
-    initMap: () => void;
-  }
+const DEFAULT_CENTER = { lat: 20.5937, lng: 78.9629 }; // India
+
+/** Info window content built with textContent so user-supplied names can't inject HTML. */
+function infoWindowContent(text: string): HTMLElement {
+  const el = document.createElement('div');
+  el.style.color = INK;
+  el.style.padding = '2px 4px';
+  el.style.fontWeight = '700';
+  el.style.fontFamily = 'inherit';
+  el.textContent = text;
+  return el;
 }
 
 export function MapContainer({
@@ -68,45 +84,49 @@ export function MapContainer({
   const mapInstanceRef = useRef<google.maps.Map | null>(null);
   const markersRef = useRef<google.maps.Marker[]>([]);
   const circleRef = useRef<google.maps.Circle | null>(null);
+  const centerMarkerRef = useRef<google.maps.Marker | null>(null);
   const polylinesRef = useRef<google.maps.Polyline[]>([]);
   const [isLoaded, setIsLoaded] = useState(false);
-  const [scriptLoaded, setScriptLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
 
-  // Initialize map when script loads
+  // Load the Maps API and create the map once
   useEffect(() => {
-    if (!scriptLoaded || !mapRef.current || mapInstanceRef.current) return;
+    let cancelled = false;
 
-    try {
-      mapInstanceRef.current = new window.google.maps.Map(mapRef.current, {
-        center: center || { lat: 20.5937, lng: 78.9629 }, // Default to India center
-        zoom: 5,
-        styles: [
-          { elementType: 'geometry', stylers: [{ color: '#1a1a2e' }] },
-          { elementType: 'labels.text.stroke', stylers: [{ color: '#1a1a2e' }] },
-          { elementType: 'labels.text.fill', stylers: [{ color: '#746855' }] },
-          { featureType: 'road', elementType: 'geometry', stylers: [{ color: '#2a2a4a' }] },
-          { featureType: 'road', elementType: 'geometry.stroke', stylers: [{ color: '#212a37' }] },
-          { featureType: 'road', elementType: 'labels.text.fill', stylers: [{ color: '#9ca5b3' }] },
-          { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#0e1626' }] },
-          { featureType: 'water', elementType: 'labels.text.fill', stylers: [{ color: '#515c6d' }] },
-          { featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] },
-        ],
-        disableDefaultUI: false,
-        zoomControl: true,
-        mapTypeControl: false,
-        streetViewControl: false,
-        fullscreenControl: true,
+    loadGoogleMaps()
+      .then((maps) => {
+        if (cancelled || !mapRef.current || mapInstanceRef.current) return;
+        mapInstanceRef.current = new maps.maps.Map(mapRef.current, {
+          center: DEFAULT_CENTER,
+          zoom: 5,
+          styles: MAP_STYLES,
+          disableDefaultUI: false,
+          zoomControl: true,
+          mapTypeControl: false,
+          streetViewControl: false,
+          fullscreenControl: true,
+        });
+        setIsLoaded(true);
+      })
+      .catch((error) => {
+        console.error('Error initializing Google Maps:', error);
+        if (!cancelled) setLoadError(true);
       });
-      setIsLoaded(true);
-    } catch (error) {
-      console.error('Error initializing Google Maps:', error);
-    }
 
     return () => {
-      markersRef.current.forEach(marker => marker.setMap(null));
-      markersRef.current = [];
+      cancelled = true;
     };
-  }, [scriptLoaded, center]);
+  }, []);
+
+  // Remove overlays on unmount
+  useEffect(() => {
+    return () => {
+      markersRef.current.forEach(marker => marker.setMap(null));
+      polylinesRef.current.forEach(polyline => polyline.setMap(null));
+      circleRef.current?.setMap(null);
+      centerMarkerRef.current?.setMap(null);
+    };
+  }, []);
 
   // Update markers when participants change
   useEffect(() => {
@@ -118,30 +138,30 @@ export function MapContainer({
 
     // Add participant markers
     participants.forEach((participant, index) => {
-      const color = PARTICIPANT_COLORS[index % PARTICIPANT_COLORS.length];
-      
+      const color = routeColor(index);
+
       const marker = new window.google.maps.Marker({
         position: { lat: participant.latitude, lng: participant.longitude },
         map: mapInstanceRef.current!,
         title: participant.name,
         icon: {
           path: window.google.maps.SymbolPath.CIRCLE,
-          scale: 12,
+          scale: 11,
           fillColor: color,
           fillOpacity: 1,
-          strokeColor: '#ffffff',
-          strokeWeight: 2,
+          strokeColor: SURFACE,
+          strokeWeight: 3,
         },
         label: {
           text: participant.name.charAt(0).toUpperCase(),
-          color: '#ffffff',
+          color: SURFACE,
           fontSize: '12px',
-          fontWeight: 'bold',
+          fontWeight: '800',
         },
       });
 
       const infoWindow = new window.google.maps.InfoWindow({
-        content: `<div style="color: #000; padding: 4px;"><strong>${participant.name}</strong></div>`,
+        content: infoWindowContent(participant.name),
       });
 
       marker.addListener('click', () => {
@@ -157,9 +177,16 @@ export function MapContainer({
         position: selectedPlace.location,
         map: mapInstanceRef.current!,
         title: selectedPlace.name,
+        zIndex: 1000,
         icon: {
-          url: 'https://maps.google.com/mapfiles/ms/icons/red-dot.png',
+          path: window.google.maps.SymbolPath.CIRCLE,
+          scale: 13,
+          fillColor: INK,
+          fillOpacity: 1,
+          strokeColor: SURFACE,
+          strokeWeight: 3,
         },
+        label: { text: '★', color: SURFACE, fontSize: '14px' },
       });
 
       placeMarker.addListener('click', () => {
@@ -188,22 +215,37 @@ export function MapContainer({
   useEffect(() => {
     if (!mapInstanceRef.current || !isLoaded) return;
 
-    // Clear existing circle
-    if (circleRef.current) {
-      circleRef.current.setMap(null);
-    }
+    circleRef.current?.setMap(null);
+    centerMarkerRef.current?.setMap(null);
 
-    // Draw search radius circle
     if (center && searchRadius) {
+      // Search area around the fair meeting point
       circleRef.current = new window.google.maps.Circle({
-        strokeColor: '#6366f1',
-        strokeOpacity: 0.8,
-        strokeWeight: 2,
-        fillColor: '#6366f1',
-        fillOpacity: 0.1,
+        strokeColor: INK,
+        strokeOpacity: 0.35,
+        strokeWeight: 1.5,
+        fillColor: INK,
+        fillOpacity: 0.04,
+        clickable: false,
         map: mapInstanceRef.current,
         center: center,
         radius: searchRadius,
+      });
+
+      // The meeting point itself, drawn as an interchange like the home page diagram
+      centerMarkerRef.current = new window.google.maps.Marker({
+        position: center,
+        map: mapInstanceRef.current,
+        title: 'Fair meeting point',
+        zIndex: 500,
+        icon: {
+          path: window.google.maps.SymbolPath.CIRCLE,
+          scale: 8,
+          fillColor: SURFACE,
+          fillOpacity: 1,
+          strokeColor: INK,
+          strokeWeight: 4,
+        },
       });
     }
   }, [center, searchRadius, isLoaded]);
@@ -235,43 +277,29 @@ export function MapContainer({
     }
   }, [routes, isLoaded]);
 
-  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
-
   return (
-    <div className="relative w-full h-full min-h-[300px] rounded-xl">
-      <Script
-        src={`https://maps.googleapis.com/maps/api/js?key=${apiKey}&libraries=places`}
-        strategy="afterInteractive"
-        onLoad={() => setScriptLoaded(true)}
-      />
-      
+    <div className="relative h-full min-h-[300px] w-full overflow-hidden rounded-xl bg-paper">
       <div ref={mapRef} className="w-full h-full" />
       
       {!isLoaded && (
-        <div className="absolute inset-0 flex items-center justify-center bg-gray-900">
-          <div className="text-center">
-            <div className="w-8 h-8 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-            <p className="text-sm text-gray-400">Loading map...</p>
-          </div>
+        <div className="absolute inset-0 flex items-center justify-center bg-paper">
+          {loadError ? (
+            <p className="px-6 text-center text-sm text-danger">
+              The map didn’t load. Refresh the page to try again.
+            </p>
+          ) : (
+            <p className="text-sm text-ink-soft">Loading map…</p>
+          )}
         </div>
       )}
-      
-      {/* Legend */}
-      {participants.length > 0 && isLoaded && (
-        <div className="absolute top-4 left-4 z-10 glass-card p-3 max-w-[180px] max-h-[150px] overflow-y-auto">
-          <p className="text-xs font-semibold text-gray-400 mb-2">Locations</p>
-          <div className="space-y-1">
-            {participants.map((p, i) => (
-              <div key={p.id} className="flex items-center gap-2">
-                <div
-                  className="w-3 h-3 rounded-full"
-                  style={{ backgroundColor: PARTICIPANT_COLORS[i % PARTICIPANT_COLORS.length] }}
-                />
-                <span className="text-xs truncate">{p.name}</span>
-              </div>
-            ))}
-          </div>
-        </div>
+
+      {isLoaded && center && (
+        <p className="pointer-events-none absolute top-3 left-3 flex items-center gap-2 rounded-md bg-surface/95 px-2.5 py-1.5 text-xs font-semibold shadow-sm">
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
+            <circle cx="7" cy="7" r="5" fill="var(--surface)" stroke="var(--ink)" strokeWidth="3" />
+          </svg>
+          Fair meeting point
+        </p>
       )}
     </div>
   );

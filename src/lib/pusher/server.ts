@@ -1,60 +1,29 @@
 /**
- * Pusher Server Configuration
- * 
- * Server-side Pusher client for triggering real-time events
+ * Pusher Server Helpers
+ *
+ * Triggers real-time events through Pusher's HTTP API using fetch + node:crypto,
+ * so it runs on both Node.js and Cloudflare Workers (the official `pusher`
+ * SDK depends on Node's http stack).
  */
 
-import Pusher from 'pusher';
+import { createHash, createHmac } from 'node:crypto';
+import type { PlaceDetails } from '@/lib/google-maps';
 
-let pusherInstance: Pusher | null = null;
-
-function getPusher(): Pusher {
-  if (!pusherInstance) {
-    pusherInstance = new Pusher({
-      appId: process.env.PUSHER_APP_ID!,
-      key: process.env.NEXT_PUBLIC_PUSHER_KEY!,
-      secret: process.env.PUSHER_SECRET!,
-      cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
-      useTLS: true,
-    });
-  }
-  return pusherInstance;
+export interface SessionParticipantPayload {
+  id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  address?: string | null;
 }
 
-// Event types for type safety
-export interface ParticipantJoinedEvent {
-  type: 'participant-joined';
-  participant: {
-    id: string;
-    name: string;
-    latitude: number;
-    longitude: number;
-    address?: string;
-  };
+export interface SessionEventPayloads {
+  'participant-joined': { participant: SessionParticipantPayload };
+  'participant-left': { participantId: string };
+  'session-completed': { selectedPlace: PlaceDetails };
 }
 
-export interface ParticipantLeftEvent {
-  type: 'participant-left';
-  participantId: string;
-}
-
-export interface PlacesUpdatedEvent {
-  type: 'places-updated';
-  places: any[]; // PlaceResult[]
-  center: { lat: number; lng: number };
-  searchRadius: number;
-}
-
-export interface SessionCompletedEvent {
-  type: 'session-completed';
-  selectedPlace: any; // PlaceDetails
-}
-
-export type SessionEvent =
-  | ParticipantJoinedEvent
-  | ParticipantLeftEvent
-  | PlacesUpdatedEvent
-  | SessionCompletedEvent;
+export type SessionEventName = keyof SessionEventPayloads;
 
 /**
  * Get the channel name for a session
@@ -63,70 +32,65 @@ export function getSessionChannel(sessionId: string): string {
   return `session-${sessionId}`;
 }
 
-/**
- * Broadcast that a participant has joined the session
- */
-export async function broadcastParticipantJoined(
-  sessionId: string,
-  participant: ParticipantJoinedEvent['participant']
-): Promise<void> {
-  const pusher = getPusher();
-  const channel = getSessionChannel(sessionId);
-  
-  await pusher.trigger(channel, 'participant-joined', {
-    type: 'participant-joined',
-    participant,
-  } satisfies ParticipantJoinedEvent);
+function getConfig() {
+  const appId = process.env.PUSHER_APP_ID;
+  const key = process.env.NEXT_PUBLIC_PUSHER_KEY;
+  const secret = process.env.PUSHER_SECRET;
+  const cluster = process.env.NEXT_PUBLIC_PUSHER_CLUSTER;
+  if (!appId || !key || !secret || !cluster) {
+    throw new Error('Pusher environment variables are not fully configured');
+  }
+  return { appId, key, secret, cluster };
 }
 
 /**
- * Broadcast that a participant has left the session
+ * Trigger an event on a channel via the Pusher HTTP API.
+ * https://pusher.com/docs/channels/library_auth_reference/rest-api/
  */
-export async function broadcastParticipantLeft(
-  sessionId: string,
-  participantId: string
+async function trigger<E extends SessionEventName>(
+  channel: string,
+  event: E,
+  data: SessionEventPayloads[E]
 ): Promise<void> {
-  const pusher = getPusher();
-  const channel = getSessionChannel(sessionId);
-  
-  await pusher.trigger(channel, 'participant-left', {
-    type: 'participant-left',
-    participantId,
-  } satisfies ParticipantLeftEvent);
+  const { appId, key, secret, cluster } = getConfig();
+  const path = `/apps/${appId}/events`;
+  const body = JSON.stringify({ name: event, channel, data: JSON.stringify(data) });
+
+  // Parameters must be sorted by key for the signature.
+  const params = new URLSearchParams({
+    auth_key: key,
+    auth_timestamp: Math.floor(Date.now() / 1000).toString(),
+    auth_version: '1.0',
+    body_md5: createHash('md5').update(body).digest('hex'),
+  });
+  const signature = createHmac('sha256', secret)
+    .update(`POST\n${path}\n${params.toString()}`)
+    .digest('hex');
+  params.set('auth_signature', signature);
+
+  const res = await fetch(`https://api-${cluster}.pusher.com${path}?${params}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+  });
+  if (!res.ok) {
+    throw new Error(`Pusher trigger failed (${res.status}): ${await res.text()}`);
+  }
 }
 
 /**
- * Broadcast updated places list (when participants join/leave)
+ * Broadcast an event to everyone in a session. Real-time delivery is best
+ * effort: a Pusher outage must not fail the database write that preceded it,
+ * since clients re-sync on load.
  */
-export async function broadcastPlacesUpdated(
+export async function broadcastToSession<E extends SessionEventName>(
   sessionId: string,
-  places: any[],
-  center: { lat: number; lng: number },
-  searchRadius: number
+  event: E,
+  data: SessionEventPayloads[E]
 ): Promise<void> {
-  const pusher = getPusher();
-  const channel = getSessionChannel(sessionId);
-  
-  await pusher.trigger(channel, 'places-updated', {
-    type: 'places-updated',
-    places,
-    center,
-    searchRadius,
-  } satisfies PlacesUpdatedEvent);
-}
-
-/**
- * Broadcast that the session has been completed with a selected place
- */
-export async function broadcastSessionCompleted(
-  sessionId: string,
-  selectedPlace: any
-): Promise<void> {
-  const pusher = getPusher();
-  const channel = getSessionChannel(sessionId);
-  
-  await pusher.trigger(channel, 'session-completed', {
-    type: 'session-completed',
-    selectedPlace,
-  } satisfies SessionCompletedEvent);
+  try {
+    await trigger(getSessionChannel(sessionId), event, data);
+  } catch (error) {
+    console.error(`Failed to broadcast ${event} for session ${sessionId}:`, error);
+  }
 }
