@@ -36,6 +36,8 @@
 @layer base {
   html {
     -webkit-text-size-adjust: 100%;
+    /* Keep focused or scrolled-to elements clear of the sticky header */
+    scroll-padding-top: 5rem;
   }
 
   body {

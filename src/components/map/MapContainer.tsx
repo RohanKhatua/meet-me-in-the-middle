@@ -6,7 +6,7 @@
  * Wrapper for Google Maps with user markers, center point, and route overlays
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { LatLng } from '@/lib/algorithm';
 import { decodePolyline } from '@/lib/google-maps';
 import { loadGoogleMaps } from '@/lib/google-maps/loader';
@@ -30,6 +30,11 @@ interface MapContainerProps {
   center?: LatLng;
   searchRadius?: number;
   selectedPlace?: Place | null;
+  /**
+   * Ranked suggestions, drawn as numbered pins. When given, `selectedPlace`
+   * highlights one of them instead of adding a separate pin.
+   */
+  places?: Place[];
   routes?: Array<{
     participantId: string;
     polyline: string;
@@ -77,17 +82,31 @@ export function MapContainer({
   center,
   searchRadius,
   selectedPlace,
+  places,
   routes,
   onPlaceClick,
 }: MapContainerProps) {
   const mapRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<google.maps.Map | null>(null);
   const markersRef = useRef<google.maps.Marker[]>([]);
+  const placeMarkersRef = useRef<google.maps.Marker[]>([]);
   const circleRef = useRef<google.maps.Circle | null>(null);
   const centerMarkerRef = useRef<google.maps.Marker | null>(null);
   const polylinesRef = useRef<google.maps.Polyline[]>([]);
   const [isLoaded, setIsLoaded] = useState(false);
   const [loadError, setLoadError] = useState(false);
+
+  // Latest values read inside effects without re-running them on every render
+  const onPlaceClickRef = useRef(onPlaceClick);
+  const selectedPlaceRef = useRef(selectedPlace);
+  useLayoutEffect(() => {
+    onPlaceClickRef.current = onPlaceClick;
+    selectedPlaceRef.current = selectedPlace;
+  });
+
+  const selectedPlaceId = selectedPlace?.placeId ?? null;
+  // A lone selected place (no suggestion pins) is part of what the map frames.
+  const framedPlaceId = places?.length ? null : selectedPlaceId;
 
   // Load the Maps API and create the map once
   useEffect(() => {
@@ -122,6 +141,7 @@ export function MapContainer({
   useEffect(() => {
     return () => {
       markersRef.current.forEach(marker => marker.setMap(null));
+      placeMarkersRef.current.forEach(marker => marker.setMap(null));
       polylinesRef.current.forEach(polyline => polyline.setMap(null));
       circleRef.current?.setMap(null);
       centerMarkerRef.current?.setMap(null);
@@ -170,13 +190,60 @@ export function MapContainer({
 
       markersRef.current.push(marker);
     });
+  }, [participants, isLoaded]);
 
-    // Add selected place marker
-    if (selectedPlace) {
-      const placeMarker = new window.google.maps.Marker({
-        position: selectedPlace.location,
-        map: mapInstanceRef.current!,
-        title: selectedPlace.name,
+  // Suggestion pins: numbered by rank, or a single star for a lone selected place
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map || !isLoaded) return;
+
+    placeMarkersRef.current.forEach(marker => marker.setMap(null));
+    placeMarkersRef.current = [];
+
+    const addClick = (marker: google.maps.Marker, placeId: string) => {
+      marker.addListener('click', () => onPlaceClickRef.current?.(placeId));
+    };
+
+    if (places?.length) {
+      places.forEach((place, i) => {
+        const selected = place.placeId === selectedPlaceId;
+        const marker = new window.google.maps.Marker({
+          position: place.location,
+          map,
+          title: `${i + 1}. ${place.name}`,
+          zIndex: selected ? 1000 : 700 - i,
+          icon: {
+            path: window.google.maps.SymbolPath.CIRCLE,
+            scale: selected ? 14 : 11,
+            fillColor: selected ? INK : SURFACE,
+            fillOpacity: 1,
+            strokeColor: selected ? SURFACE : INK,
+            strokeWeight: selected ? 3 : 2,
+          },
+          label: {
+            text: String(i + 1),
+            color: selected ? SURFACE : INK,
+            fontSize: selected ? '13px' : '11px',
+            fontWeight: '800',
+          },
+        });
+        addClick(marker, place.placeId);
+        placeMarkersRef.current.push(marker);
+
+        // Keep the highlighted pin in view without refitting the whole map
+        if (selected && !map.getBounds()?.contains(place.location)) {
+          map.panTo(place.location);
+        }
+      });
+      return;
+    }
+
+    const lone = selectedPlaceRef.current;
+    if (lone) {
+      const marker = new window.google.maps.Marker({
+        position: lone.location,
+        map,
+        title: lone.name,
         zIndex: 1000,
         icon: {
           path: window.google.maps.SymbolPath.CIRCLE,
@@ -188,28 +255,25 @@ export function MapContainer({
         },
         label: { text: '★', color: SURFACE, fontSize: '14px' },
       });
-
-      placeMarker.addListener('click', () => {
-        if (onPlaceClick) {
-          onPlaceClick(selectedPlace.placeId);
-        }
-      });
-
-      markersRef.current.push(placeMarker);
+      addClick(marker, lone.placeId);
+      placeMarkersRef.current.push(marker);
     }
+  }, [places, selectedPlaceId, isLoaded]);
 
-    // Fit bounds to show all markers
-    if (participants.length > 0) {
-      const bounds = new window.google.maps.LatLngBounds();
-      participants.forEach(p => {
-        bounds.extend({ lat: p.latitude, lng: p.longitude });
-      });
-      if (selectedPlace) {
-        bounds.extend(selectedPlace.location);
-      }
-      mapInstanceRef.current?.fitBounds(bounds, 50);
+  // Frame everyone's starting point and the suggestions. Selecting a
+  // suggestion only highlights its pin, so the map doesn't jump around.
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map || !isLoaded || participants.length === 0) return;
+
+    const bounds = new window.google.maps.LatLngBounds();
+    participants.forEach(p => bounds.extend({ lat: p.latitude, lng: p.longitude }));
+    places?.forEach(p => bounds.extend(p.location));
+    if (framedPlaceId && selectedPlaceRef.current) {
+      bounds.extend(selectedPlaceRef.current.location);
     }
-  }, [participants, selectedPlace, isLoaded, onPlaceClick]);
+    map.fitBounds(bounds, 50);
+  }, [participants, places, framedPlaceId, isLoaded]);
 
   // Update center circle
   useEffect(() => {
@@ -293,13 +357,26 @@ export function MapContainer({
         </div>
       )}
 
-      {isLoaded && center && (
-        <p className="pointer-events-none absolute top-3 left-3 flex items-center gap-2 rounded-md bg-surface/95 px-2.5 py-1.5 text-xs font-semibold shadow-sm">
-          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
-            <circle cx="7" cy="7" r="5" fill="var(--surface)" stroke="var(--ink)" strokeWidth="3" />
-          </svg>
-          Fair meeting point
-        </p>
+      {isLoaded && (center || !!places?.length) && (
+        <ul className="pointer-events-none absolute top-3 left-3 space-y-1 rounded-md bg-surface/95 px-2.5 py-1.5 text-xs font-semibold shadow-sm">
+          {center && (
+            <li className="flex items-center gap-2">
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
+                <circle cx="7" cy="7" r="5" fill="var(--surface)" stroke="var(--ink)" strokeWidth="3" />
+              </svg>
+              Fair meeting point
+            </li>
+          )}
+          {!!places?.length && (
+            <li className="flex items-center gap-2">
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
+                <circle cx="7" cy="7" r="6" fill="var(--surface)" stroke="var(--ink)" strokeWidth="1.5" />
+                <text x="7" y="10" textAnchor="middle" fontSize="8" fontWeight="800" fill="var(--ink)">1</text>
+              </svg>
+              Suggested places, by rank
+            </li>
+          )}
+        </ul>
       )}
     </div>
   );
