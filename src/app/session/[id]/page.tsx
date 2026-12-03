@@ -289,6 +289,20 @@ export default function SessionPage() {
     [participants]
   );
 
+  const mapPlaces = useMemo(
+    () => places.map(p => ({ placeId: p.placeId, name: p.name, location: p.location })),
+    [places]
+  );
+
+  // A pin on the map picks that suggestion and brings its card into view.
+  const handlePinClick = useCallback((placeId: string) => {
+    setSelectedPlaceId(placeId);
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    document
+      .getElementById(`place-${placeId}`)
+      ?.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' });
+  }, []);
+
   if (isLoading) {
     return (
       <p className="mx-auto max-w-6xl px-4 pt-16 text-ink-soft sm:px-6" role="status">
@@ -322,7 +336,11 @@ export default function SessionPage() {
   );
 
   return (
-    <div className="mx-auto max-w-6xl px-4 pt-8 pb-20 sm:px-6 sm:pt-10">
+    <div
+      className={`mx-auto max-w-6xl px-4 pt-8 sm:px-6 sm:pt-10 ${
+        isActive && selectedPlace ? 'pb-40 lg:pb-20' : 'pb-20'
+      }`}
+    >
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <h1 className="heading break-words">{session?.name}</h1>
@@ -366,14 +384,21 @@ export default function SessionPage() {
         </div>
       )}
 
-      <div className="mt-8 grid items-start gap-8 lg:grid-cols-[minmax(0,6fr)_minmax(0,5fr)] lg:gap-10">
+      {/*
+        Phones: map, then suggestions, then who's coming, in one column.
+        Large screens: map and people stay in view on the left, suggestions scroll on the right.
+        minmax(0, …) columns let long, truncated addresses shrink instead of widening the page.
+      */}
+      <div className="mt-6 flex flex-col gap-8 sm:mt-8 lg:grid lg:grid-cols-[minmax(0,6fr)_minmax(0,5fr)] lg:items-start lg:gap-10">
         {/* Map and people */}
-        <div className="space-y-6 lg:sticky lg:top-20">
-          <div className="h-[340px] overflow-hidden rounded-xl border-[1.5px] border-rule-soft lg:h-[460px]">
+        <div className="contents lg:sticky lg:top-20 lg:block lg:space-y-6">
+          <div className="h-[300px] min-w-0 overflow-hidden rounded-xl border-[1.5px] border-rule-soft sm:h-[360px] lg:h-[460px]">
             <MapContainer
               participants={participants}
               center={center || undefined}
               searchRadius={searchRadius}
+              places={mapPlaces}
+              onPlaceClick={isActive ? handlePinClick : undefined}
               selectedPlace={
                 selectedPlace
                   ? { placeId: selectedPlace.placeId, name: selectedPlace.name, location: selectedPlace.location }
@@ -383,15 +408,17 @@ export default function SessionPage() {
               }
             />
           </div>
-          <ParticipantList
-            participants={participants}
-            currentParticipantId={currentParticipantId || undefined}
-            onRemove={isActive ? handleLeaveSession : undefined}
-          />
+          <div className="order-last min-w-0 lg:order-none">
+            <ParticipantList
+              participants={participants}
+              currentParticipantId={currentParticipantId || undefined}
+              onRemove={isActive ? handleLeaveSession : undefined}
+            />
+          </div>
         </div>
 
         {/* Suggestions */}
-        <section aria-labelledby="suggestions-heading">
+        <section aria-labelledby="suggestions-heading" className="min-w-0">
           {participants.length < 2 ? (
             <div className="panel p-5 sm:p-6">
               <h2 id="suggestions-heading" className="text-xl font-bold">
@@ -417,18 +444,25 @@ export default function SessionPage() {
               </div>
 
               {isActive && selectedPlace && (
-                <div className="mt-4 rounded-xl border-[1.5px] border-ink bg-surface p-4">
+                // Phones: a bar fixed to the bottom of the screen, reachable from any card.
+                // Large screens: a panel above the list.
+                <div className="fixed inset-x-0 bottom-0 z-30 border-t-[1.5px] border-ink bg-surface px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgb(24_33_58/0.12)] lg:static lg:mt-4 lg:rounded-xl lg:border-[1.5px] lg:p-4 lg:shadow-none">
                   <p className="text-sm text-ink-soft">
-                    Confirming tells everyone in the session where you’re meeting.
+                    <span className="lg:hidden">Confirming tells everyone where you’re meeting.</span>
+                    <span className="hidden lg:inline">
+                      Confirming tells everyone in the session where you’re meeting.
+                    </span>
                   </p>
                   <button
                     type="button"
                     onClick={handleCompleteSession}
                     disabled={isCompleting}
-                    className="btn mt-3 w-full sm:w-auto"
+                    className="btn mt-2 w-full lg:mt-3 lg:w-auto"
                   >
-                    {isCompleting && <Loader2 className="h-4 w-4 animate-spin" />}
-                    {isCompleting ? 'Confirming…' : `Confirm ${selectedPlace.name}`}
+                    {isCompleting && <Loader2 className="h-4 w-4 shrink-0 animate-spin" />}
+                    <span className="truncate">
+                      {isCompleting ? 'Confirming…' : `Confirm ${selectedPlace.name}`}
+                    </span>
                   </button>
                 </div>
               )}
@@ -450,7 +484,7 @@ export default function SessionPage() {
               ) : (
                 <ol className="mt-4 space-y-3">
                   {places.map((place, i) => (
-                    <li key={place.placeId}>
+                    <li key={place.placeId} id={`place-${place.placeId}`} className="scroll-mt-20 scroll-mb-36 lg:scroll-mb-6">
                       <PlaceCard
                         place={place}
                         rank={i + 1}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ROUTE_COLORS } from '@/lib/routeColors';
 
 /**
@@ -156,6 +156,7 @@ const describe = (point: Point) => {
 
 export function RouteDiagram() {
   const svgRef = useRef<SVGSVGElement>(null);
+  const handleRef = useRef<SVGGElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const stationLabelRef = useRef<HTMLDivElement>(null);
   const personLabelRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -163,6 +164,9 @@ export function RouteDiagram() {
   // Routes always arrive on a diagonal, so the space level with the point is usually clear
   const [placement, setPlacement] = useState<Placement>('right');
   const [dragging, setDragging] = useState(false);
+  // Read by pointer handlers, which can run before a re-render picks up `dragging`
+  const draggingRef = useRef(false);
+  const pointRef = useRef<Point>(FAIREST);
   const [announcement, setAnnouncement] = useState('');
 
   const minutes = tripMinutes(point);
@@ -224,26 +228,47 @@ export function RouteDiagram() {
   };
 
   const moveTo = (next: Point, announce: boolean) => {
+    pointRef.current = next;
     setPoint(next);
     setPlacement(choosePlacement(next));
     if (announce) setAnnouncement(describe(next));
   };
 
+  // Mobile browsers don't reliably honour `touch-action` on SVG elements, so a
+  // touch on the point would start scrolling the page and cancel the drag.
+  // Cancelling the touch itself (which needs a non-passive native listener)
+  // keeps the gesture ours; touches anywhere else still scroll as usual.
+  useEffect(() => {
+    const handle = handleRef.current;
+    if (!handle) return;
+    const stop = (e: TouchEvent) => e.preventDefault();
+    handle.addEventListener('touchstart', stop, { passive: false });
+    handle.addEventListener('touchmove', stop, { passive: false });
+    return () => {
+      handle.removeEventListener('touchstart', stop);
+      handle.removeEventListener('touchmove', stop);
+    };
+  }, []);
+
   const handlePointerDown = (e: React.PointerEvent<SVGGElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
+    draggingRef.current = true;
     setDragging(true);
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGGElement>) => {
-    if (!dragging) return;
+    if (!draggingRef.current) return;
     const next = toViewBox(e.clientX, e.clientY);
     if (next) moveTo(next, false);
   };
 
-  const handlePointerUp = () => {
-    if (!dragging) return;
+  const endDrag = () => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
     setDragging(false);
-    setAnnouncement(describe(point));
+    setAnnouncement(describe(pointRef.current));
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<SVGGElement>) => {
@@ -259,7 +284,8 @@ export function RouteDiagram() {
       moveTo(FAIREST, true);
     } else if (moves[e.key]) {
       e.preventDefault();
-      moveTo(clampPoint({ x: point.x + moves[e.key].x, y: point.y + moves[e.key].y }), true);
+      const from = pointRef.current;
+      moveTo(clampPoint({ x: from.x + moves[e.key].x, y: from.y + moves[e.key].y }), true);
     }
   };
 
@@ -288,7 +314,7 @@ export function RouteDiagram() {
 
   return (
     <figure className="relative">
-      <div ref={frameRef} className="relative aspect-[560/440] w-full select-none">
+      <div ref={frameRef} className="relative aspect-[560/440] w-full select-none [-webkit-touch-callout:none]">
         <svg
           ref={svgRef}
           viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
@@ -358,16 +384,18 @@ export function RouteDiagram() {
             aria-label={`Meeting point near ${area}`}
             aria-describedby="route-diagram-help"
             tabIndex={0}
+            ref={handleRef}
             className={`station-handle ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
             style={{ touchAction: 'none' }}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            onLostPointerCapture={endDrag}
             onKeyDown={handleKeyDown}
           >
             {/* Larger invisible target so the point is easy to grab on a phone */}
-            <circle cx={point.x} cy={point.y} r="30" fill="transparent" />
+            <circle cx={point.x} cy={point.y} r="44" fill="transparent" />
             <circle
               cx={point.x}
               cy={point.y}
