@@ -102,6 +102,17 @@ npm run deploy
 
 `NEXT_PUBLIC_*` values are compiled into the bundle, so they must be set in the environment (or `.env.local`) when `npm run deploy` builds the app.
 
+### Automatic deploys
+
+Every push to `main` runs [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml): typecheck, lint, apply D1 migrations, then build and deploy. It can also be started by hand from the Actions tab. It expects:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Actions secret | "Edit Cloudflare Workers" template plus Account → D1 → Edit |
+| `CLOUDFLARE_ACCOUNT_ID` | Actions variable | Cloudflare account ID |
+| `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY`, `NEXT_PUBLIC_PUSHER_KEY`, `NEXT_PUBLIC_PUSHER_CLUSTER` | Actions variables | Public build-time config |
+| `PUSHER_APP_ID`, `PUSHER_SECRET` | Worker secrets (`wrangler secret put`) | Server-only, never stored in GitHub |
+
 ## License
 
 [MIT](LICENSE)
