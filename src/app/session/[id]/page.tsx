@@ -439,7 +439,7 @@ export default function SessionPage() {
                   Suggested places
                 </h2>
                 {!isSearching && places.length > 0 && (
-                  <span className="text-sm text-ink-soft">Shortest average trip first</span>
+                  <span className="text-sm text-ink-soft">Fairest trips first</span>
                 )}
               </div>
 
