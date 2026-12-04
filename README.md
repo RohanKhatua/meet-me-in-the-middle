@@ -13,7 +13,7 @@ A real-time collaborative app for finding a fair meeting spot for a group. Every
 - **Fair meeting point:** geometric median (Weiszfeld's algorithm) plus a min-max adjustment so the farthest person isn't penalized.
 - **Real-time sessions:** share a link; participants appear live for everyone via Pusher, and suggestions refresh as people join or leave.
 - **Quick Mode:** enter several addresses yourself to get suggestions without creating a session.
-- **Travel-time ranking:** candidates come from Google Places and are ranked by average drive time from every participant (one Distance Matrix request per search).
+- **Travel-time ranking:** candidates come from Google Places and are ranked by the longest drive any participant makes (then the average, with a nudge towards well-reviewed places). If the midpoint is sparse the search widens, keeping only places that stay roughly fair by distance (one Distance Matrix request per search).
 - **No accounts:** a session is just a URL and expires after 24 hours.
 
 ## How it works

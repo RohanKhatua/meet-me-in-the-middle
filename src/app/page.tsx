@@ -83,9 +83,10 @@ export default function HomePage() {
             <p>
               We start from the point with the smallest total distance to everyone,
               shift it towards whoever is farthest away, and look for places around
-              it. Then we check real driving times from each person to each place and
-              list the shortest average trips first, so you can see who travels how
-              far before you decide.
+              it, widening the search if that spot is empty. Then we check real driving
+              times from each person to each place and list first the places where
+              the longest trip is shortest, so you can see who travels how far before
+              you decide.
             </p>
             <p className="text-[0.9375rem] text-ink-soft">
               Travel times, ratings and opening hours come from Google Maps.

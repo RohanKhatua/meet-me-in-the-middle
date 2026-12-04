@@ -421,7 +421,7 @@ export default function QuickModePage() {
                 ? 'No places found'
                 : places.length === 1
                   ? '1 place found'
-                  : `${places.length} places, shortest average trip first`}
+                  : `${places.length} places, fairest trips first`}
             </h2>
             {places.length === 0 ? (
               <p className="mt-2 text-ink-soft">
@@ -457,7 +457,7 @@ export default function QuickModePage() {
           </section>
         ) : (
           <p className="text-ink-soft">
-            Suggestions appear here, ranked by average travel time, with each
+            Suggestions appear here, ranked by the longest trip anyone makes, with each
             person’s trip shown in their colour.
           </p>
         )}

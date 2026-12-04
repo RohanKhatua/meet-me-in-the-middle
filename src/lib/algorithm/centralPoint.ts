@@ -32,7 +32,7 @@ export interface CentralPointResult {
  * Calculate the Euclidean distance between two points
  * Uses Haversine formula for accurate geographic distances
  */
-function haversineDistance(p1: LatLng, p2: LatLng): number {
+export function haversineDistance(p1: LatLng, p2: LatLng): number {
   const R = 6371000; // Earth's radius in meters
   const lat1Rad = (p1.lat * Math.PI) / 180;
   const lat2Rad = (p2.lat * Math.PI) / 180;
