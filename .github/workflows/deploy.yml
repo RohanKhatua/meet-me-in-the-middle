@@ -4,8 +4,9 @@
 #   secrets.CLOUDFLARE_API_TOKEN   "Edit Cloudflare Workers" template plus Account > D1 > Edit
 #   vars.CLOUDFLARE_ACCOUNT_ID
 #   vars.NEXT_PUBLIC_*             public values compiled into the browser bundle
-# Server-only values (PUSHER_APP_ID, PUSHER_SECRET) are Worker secrets, set once
-# with `npx wrangler secret put`, so they never pass through GitHub.
+# Server-only values (GOOGLE_MAPS_API_KEY, PUSHER_APP_ID, PUSHER_SECRET) are Worker
+# secrets, set once with `npx wrangler secret put`, so they never pass
+# through GitHub.
 
 name: Deploy
 
