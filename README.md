@@ -42,7 +42,7 @@ Sessions and participants are stored in Cloudflare D1. Join, leave and finalize 
 ### Production hardening
 
 - **Rate limiting:** routes that call paid Google APIs use the Workers Rate Limiting binding (30 req/min per IP).
-- **API key isolation:** place photos go through `/api/photo`, so the server key never appears in browser URLs. An optional separate server key (`GOOGLE_MAPS_API_KEY`) is supported.
+- **API key isolation:** place photos go through `/api/photo`, so the server key never appears in browser URLs. The server uses its own key (`GOOGLE_MAPS_API_KEY`).
 - **Input validation:** coordinates, names, place types and travel modes are validated on every API route.
 - **Cost bounds:** at most 10 participants per session and 10 candidates per search (one 10×10 Distance Matrix call).
 - **XSS-safe map labels:** participant names are rendered with `textContent`, never as HTML.
@@ -67,8 +67,8 @@ npm run dev                  # http://localhost:3000
 
 | Variable | Used by | Notes |
 | --- | --- | --- |
-| `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | browser + server | Inlined at build time. Restrict by HTTP referrer for the browser. |
-| `GOOGLE_MAPS_API_KEY` | server (optional) | Separate API-restricted key for Places/Distance Matrix. Falls back to the public key. |
+| `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | browser | Inlined at build time. Restrict by HTTP referrer. |
+| `GOOGLE_MAPS_API_KEY` | server | Secret. Restrict to the Geocoding, Places, Directions and Distance Matrix APIs, not by referrer: Google refuses referrer-restricted keys for these. Falls back to the public key, which only works if that has no referrer restriction. |
 | `NEXT_PUBLIC_PUSHER_KEY` | browser + server | Inlined at build time. |
 | `NEXT_PUBLIC_PUSHER_CLUSTER` | browser + server | e.g. `ap2`. Inlined at build time. |
 | `PUSHER_APP_ID` | server | |
@@ -95,6 +95,7 @@ npm run preview
 npx wrangler login
 npx wrangler d1 create meet-me-in-the-middle   # put the database_id in wrangler.jsonc
 npm run db:migrate:remote
+npx wrangler secret put GOOGLE_MAPS_API_KEY
 npx wrangler secret put PUSHER_APP_ID
 npx wrangler secret put PUSHER_SECRET
 npm run deploy
@@ -111,7 +112,7 @@ Every push to `main` runs [`.github/workflows/deploy.yml`](.github/workflows/dep
 | `CLOUDFLARE_API_TOKEN` | Actions secret | "Edit Cloudflare Workers" template plus Account → D1 → Edit |
 | `CLOUDFLARE_ACCOUNT_ID` | Actions variable | Cloudflare account ID |
 | `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY`, `NEXT_PUBLIC_PUSHER_KEY`, `NEXT_PUBLIC_PUSHER_CLUSTER` | Actions variables | Public build-time config |
-| `PUSHER_APP_ID`, `PUSHER_SECRET` | Worker secrets (`wrangler secret put`) | Server-only, never stored in GitHub |
+| `GOOGLE_MAPS_API_KEY`, `PUSHER_APP_ID`, `PUSHER_SECRET` | Worker secrets (`wrangler secret put`) | Server-only, never stored in GitHub |
 
 ## License
 

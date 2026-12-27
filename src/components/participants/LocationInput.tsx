@@ -95,14 +95,14 @@ export function LocationInput({
         
         try {
           // Reverse geocode to get address
-          const response = await fetch(
-            `https://maps.googleapis.com/maps/api/geocode/json?latlng=${latitude},${longitude}&key=${process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY}`
-          );
-          const data = (await response.json()) as {
-            results?: Array<{ formatted_address?: string }>;
-          };
+          const response = await fetch('/api/geocode', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ lat: latitude, lng: longitude }),
+          });
+          const data = (await response.json()) as { address?: string | null };
           
-          const address = data.results?.[0]?.formatted_address || `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
+          const address = data.address || `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
           
           onChange(address);
           onLocationSelect({ address, lat: latitude, lng: longitude });
